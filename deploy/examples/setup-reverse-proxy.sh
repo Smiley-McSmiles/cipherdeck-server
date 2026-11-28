@@ -100,6 +100,12 @@ PROXY="$(detect_proxy)"
 echo "Detected web proxy on ports 80/443: $PROXY"
 
 if [ "$PROXY" = "nginx" ]; then
+  if command -v setsebool >/dev/null 2>&1 && command -v getenforce >/dev/null 2>&1; then
+    if [ "$(getenforce 2>/dev/null || true)" != "Disabled" ]; then
+      setsebool -P httpd_can_network_connect 1 || true
+    fi
+  fi
+
   if [ -z "$DOMAIN" ]; then
     echo "nginx is already running on 80/443 (skipping cipherdeck-caddy to avoid port conflict)."
     echo "To configure nginx for your domain, run:"

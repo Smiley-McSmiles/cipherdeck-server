@@ -16,6 +16,10 @@ RUN touch src/main.rs && cargo build --release
 
 FROM docker.io/library/debian:bookworm-slim AS runtime
 
+LABEL org.opencontainers.image.source="https://github.com/Smiley-McSmiles/cipherdeck-server"
+LABEL org.opencontainers.image.description="Fast, lightweight, zero-knowledge Linux backend for syncing encrypted .cdeck vaults"
+LABEL org.opencontainers.image.licenses="MIT"
+
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates && \
     rm -rf /var/lib/apt/lists/* && \

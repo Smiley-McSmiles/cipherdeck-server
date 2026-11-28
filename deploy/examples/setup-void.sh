@@ -21,7 +21,7 @@ if ! id cipherdeck >/dev/null 2>&1; then
   useradd --system --home-dir /var/lib/cipherdeck --shell /usr/sbin/nologin cipherdeck
 fi
 
-install -m 0755 "$BIN_PATH" /usr/local/bin/cipherdeck-server
+install -Dm 0755 "$BIN_PATH" /usr/local/bin/cipherdeck-server
 install -d -m 0750 -o cipherdeck -g cipherdeck /var/lib/cipherdeck
 install -d -m 0750 -o root -g cipherdeck /etc/cipherdeck
 
@@ -30,6 +30,7 @@ if [ ! -f /etc/cipherdeck/cipherdeck-server.toml ]; then
   echo "Created /etc/cipherdeck/cipherdeck-server.toml — add [[auth.users]] before starting."
 fi
 
+mkdir -p /etc/sv /var/service
 cp -r deploy/runit/cipherdeck-server /etc/sv/cipherdeck-server
 chmod +x /etc/sv/cipherdeck-server/run /etc/sv/cipherdeck-server/log/run
 ln -sfn /etc/sv/cipherdeck-server /var/service/cipherdeck-server

@@ -18,6 +18,7 @@ if [ ! -x "$BIN_PATH" ]; then
   fi
 fi
 
+mkdir -p /usr/local/bin
 install -m 0755 "$BIN_PATH" /usr/local/bin/cipherdeck-server
 
 if [ "$OS" = "FreeBSD" ]; then
@@ -34,6 +35,7 @@ if [ "$OS" = "FreeBSD" ]; then
     sed -i '' 's|/var/lib/cipherdeck|/var/db/cipherdeck|g' /usr/local/etc/cipherdeck/cipherdeck-server.toml
   fi
 
+  mkdir -p /usr/local/etc/rc.d
   cat << 'EOF' > /usr/local/etc/rc.d/cipherdeck_server
 #!/bin/sh
 # PROVIDE: cipherdeck_server
@@ -68,6 +70,7 @@ elif [ "$OS" = "OpenBSD" ]; then
     sed -i 's|/var/lib/cipherdeck|/var/cipherdeck|g' /etc/cipherdeck/cipherdeck-server.toml
   fi
 
+  mkdir -p /etc/rc.d
   cat << 'EOF' > /etc/rc.d/cipherdeck_server
 #!/bin/ksh
 daemon="/usr/local/bin/cipherdeck-server"

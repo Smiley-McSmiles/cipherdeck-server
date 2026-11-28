@@ -240,3 +240,17 @@ docker compose up -d
 CIPHERDECK_DOMAIN=vault.example.com docker compose --profile caddy up -d
 # or: CIPHERDECK_DOMAIN=vault.example.com podman compose --profile caddy up -d
 ```
+
+---
+
+## CipherDeck Ecosystem
+
+- **[CipherDeck (Linux GTK & CLI)](https://github.com/Smiley-McSmiles/CipherDeck)** — Offline-first GTK 4 / Libadwaita desktop app & CLI with CRDT merge-on-sync.
+- **[CipherDeck for Android](https://github.com/Smiley-McSmiles/CipherDeck-Android)** — Native Android app with WorkManager automatic backups and CRDT merge-on-sync.
+- **[CipherDeck Extension (Firefox)](https://github.com/Smiley-McSmiles/cipherdeck-extension)** — Firefox MV3 browser extension powered by `vault-core` WebAssembly with autofill, new-account capture, and CRDT merge-on-sync.
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE).

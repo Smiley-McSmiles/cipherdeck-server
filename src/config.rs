@@ -345,6 +345,158 @@ pub fn validate_username(name: &str, field: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// Resolve the config file path for mutating commands (`add-user`, `hash-password --username`).
+pub fn resolve_writable_config_path(explicit: Option<PathBuf>) -> PathBuf {
+    if let Some(p) = explicit {
+        return p;
+    }
+    let etc_path = PathBuf::from("/etc/cipherdeck/cipherdeck-server.toml");
+    if etc_path.exists() {
+        etc_path
+    } else {
+        PathBuf::from("cipherdeck-server.toml")
+    }
+}
+
+/// Insert or update a `[[auth.users]]` entry in a TOML config file, preserving comments/formatting.
+/// Returns `Ok(true)` if an existing user was updated, `Ok(false)` if a new user was added.
+pub fn upsert_user_in_toml(
+    config_path: &Path,
+    username: &str,
+    password_hash: &str,
+) -> Result<bool, ConfigError> {
+    validate_username(username, "username")?;
+    validate_argon2id_phc(password_hash, "password_hash")?;
+
+    let (existing_raw, existing_mode) = if config_path.exists() {
+        let raw = std::fs::read_to_string(config_path).map_err(|source| ConfigError::Io {
+            path: config_path.to_path_buf(),
+            source,
+        })?;
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(config_path)
+                .ok()
+                .map(|m| m.permissions().mode() & 0o777)
+        };
+        #[cfg(not(unix))]
+        let mode: Option<u32> = None;
+        (raw, mode)
+    } else {
+        (String::new(), None)
+    };
+
+    let mut doc = existing_raw
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| ConfigError::Validation(format!("failed to parse TOML: {e}")))?;
+
+    if !doc.contains_key("auth") || !doc["auth"].is_table() {
+        doc["auth"] = toml_edit::Item::Table(toml_edit::Table::new());
+    }
+    let auth_table = doc["auth"]
+        .as_table_mut()
+        .ok_or_else(|| ConfigError::Validation("[auth] must be a TOML table".into()))?;
+
+    if !auth_table.contains_key("users") || !auth_table["users"].is_array_of_tables() {
+        auth_table["users"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
+    }
+    let users = auth_table["users"]
+        .as_array_of_tables_mut()
+        .ok_or_else(|| ConfigError::Validation("auth.users must be an array of tables".into()))?;
+
+    let mut updated = false;
+    for tbl in users.iter_mut() {
+        if tbl.get("username").and_then(|v| v.as_str()) == Some(username) {
+            tbl["password_hash"] = toml_edit::value(password_hash);
+            updated = true;
+            break;
+        }
+    }
+
+    if !updated {
+        let mut tbl = toml_edit::Table::new();
+        tbl["username"] = toml_edit::value(username);
+        tbl["password_hash"] = toml_edit::value(password_hash);
+        users.push(tbl);
+    }
+
+    let rendered = doc.to_string();
+    let parent = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
+        path: parent.to_path_buf(),
+        source,
+    })?;
+
+    let tmp_path = parent.join(format!(".tmp.config.{}", uuid::Uuid::new_v4()));
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(existing_mode.unwrap_or(0o640));
+        }
+        let mut f = opts.open(&tmp_path)?;
+        f.write_all(rendered.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp_path, config_path)?;
+        Ok(())
+    })();
+
+    if let Err(source) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(ConfigError::Io {
+            path: config_path.to_path_buf(),
+            source,
+        });
+    }
+
+    Ok(updated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upsert_user_preserves_comments_and_updates_existing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cfg_path = dir.path().join("cipherdeck-server.toml");
+        std::fs::write(
+            &cfg_path,
+            "# Keep this comment\n[server]\nlisten = \"127.0.0.1:8443\"\n\n[auth]\ntoken_hashes = []\n",
+        )
+        .unwrap();
+
+        let hash1 = crate::auth::hash_token("pass-one").unwrap();
+        let hash2 = crate::auth::hash_token("pass-two").unwrap();
+
+        let updated1 = upsert_user_in_toml(&cfg_path, "alice", &hash1).unwrap();
+        assert!(!updated1);
+
+        let content1 = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(content1.contains("# Keep this comment"));
+
+        let loaded1 = Config::load(Some(&cfg_path)).unwrap();
+        assert_eq!(loaded1.auth.users.len(), 1);
+        assert_eq!(loaded1.auth.users[0].username, "alice");
+        assert_eq!(loaded1.auth.users[0].password_hash, hash1);
+
+        let updated2 = upsert_user_in_toml(&cfg_path, "alice", &hash2).unwrap();
+        assert!(updated2);
+
+        let loaded2 = Config::load(Some(&cfg_path)).unwrap();
+        assert_eq!(loaded2.auth.users.len(), 1);
+        assert_eq!(loaded2.auth.users[0].password_hash, hash2);
+    }
+}
+
 fn parse_bool(val: &str, name: &str) -> Result<bool, ConfigError> {
     match val.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(true),

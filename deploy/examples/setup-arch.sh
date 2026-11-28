@@ -26,7 +26,7 @@ systemd-tmpfiles --create
 if [[ ! -f /etc/cipherdeck/cipherdeck-server.toml ]]; then
   install -d -m 0750 -o root -g cipherdeck /etc/cipherdeck
   install -m 0640 -o root -g cipherdeck cipherdeck-server.toml.example /etc/cipherdeck/cipherdeck-server.toml
-  echo "Created /etc/cipherdeck/cipherdeck-server.toml — add [[auth.users]] (via 'cipherdeck-server hash-password') before starting."
+  echo "Created /etc/cipherdeck/cipherdeck-server.toml — add a user with: sudo cipherdeck-server add-user <username>"
 fi
 
 install -Dm 0644 deploy/systemd/cipherdeck-server.service /etc/systemd/system/cipherdeck-server.service

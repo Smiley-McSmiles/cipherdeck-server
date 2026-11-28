@@ -27,7 +27,7 @@ install -d -m 0750 -o root -g cipherdeck /etc/cipherdeck
 
 if [ ! -f /etc/cipherdeck/cipherdeck-server.toml ]; then
   install -m 0640 -o root -g cipherdeck cipherdeck-server.toml.example /etc/cipherdeck/cipherdeck-server.toml
-  echo "Created /etc/cipherdeck/cipherdeck-server.toml — add [[auth.users]] before starting."
+  echo "Created /etc/cipherdeck/cipherdeck-server.toml — add a user with: cipherdeck-server add-user <username>"
 fi
 
 mkdir -p /etc/sv /var/service

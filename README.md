@@ -36,7 +36,11 @@ cargo build --release
 # Check version
 ./target/release/cipherdeck-server --version
 
-# Generate an Argon2id hash for a user's sync password (recommended: separate from vault master password)
+# Add a user directly into cipherdeck-server.toml (hashes password with Argon2id)
+sudo cipherdeck-server add-user alice
+# (or: sudo cipherdeck-server hash-password --username alice)
+
+# Or print a raw Argon2id password hash without modifying any file
 ./target/release/cipherdeck-server hash-password
 
 # Or generate a static bearer token + Argon2id hash

@@ -10,7 +10,9 @@ use cipherdeck_server::api::{build_router, AppState};
 use cipherdeck_server::auth::{
     generate_token, hash_token, load_or_create_session_key, TokenVerifier,
 };
-use cipherdeck_server::config::Config;
+use cipherdeck_server::config::{
+    resolve_writable_config_path, upsert_user_in_toml, validate_username, Config, ConfigError,
+};
 use cipherdeck_server::rate_limit::RateLimiter;
 use cipherdeck_server::storage::VaultStorage;
 
@@ -44,10 +46,27 @@ enum Commands {
         /// Token to hash (if omitted, reads one line from stdin)
         token: Option<String>,
     },
-    /// Hash a user sync password from stdin or argument with Argon2id for [[auth.users]]
+    /// Hash a user sync password from stdin or argument with Argon2id (optionally writing to TOML)
     HashPassword {
-        /// Password to hash (if omitted, reads one line from stdin)
+        /// Password to hash (if omitted, reads interactively or from stdin)
         password: Option<String>,
+        /// Username to add/update in [[auth.users]] in the config file
+        #[arg(short, long)]
+        username: Option<String>,
+        /// Path to TOML configuration file
+        #[arg(short, long, env = "CIPHERDECK_CONFIG")]
+        config: Option<PathBuf>,
+    },
+    /// Add or update a [[auth.users]] user in cipherdeck-server.toml (hashes password with Argon2id)
+    AddUser {
+        /// Username to add or update
+        username: String,
+        /// Sync password (if omitted, prompts interactively or reads from stdin)
+        #[arg(short, long)]
+        password: Option<String>,
+        /// Path to TOML configuration file (defaults to /etc/cipherdeck/cipherdeck-server.toml if present)
+        #[arg(short, long, env = "CIPHERDECK_CONFIG")]
+        config: Option<PathBuf>,
     },
     /// Validate configuration file + environment overrides and exit
     CheckConfig {
@@ -78,8 +97,25 @@ async fn main() {
         Some(Commands::HashToken { token }) => {
             hash_secret_cli(token, "Token");
         }
-        Some(Commands::HashPassword { password }) => {
-            hash_secret_cli(password, "Password");
+        Some(Commands::HashPassword {
+            password,
+            username,
+            config,
+        }) => {
+            if let Some(user) = username {
+                let path = config.or(cli.config);
+                add_user_cli(&user, password, path);
+            } else {
+                hash_secret_cli(password, "Password");
+            }
+        }
+        Some(Commands::AddUser {
+            username,
+            password,
+            config,
+        }) => {
+            let path = config.or(cli.config);
+            add_user_cli(&username, password, path);
         }
         Some(Commands::CheckConfig { config }) => {
             let path = config.or(cli.config);
@@ -182,17 +218,93 @@ async fn run_server(config_path: Option<PathBuf>) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+fn read_secret_prompt(prompt: &str) -> Result<String, String> {
+    use std::io::{IsTerminal, Write};
+    let stdin = std::io::stdin();
+    let is_tty = stdin.is_terminal();
+    if is_tty {
+        eprint!("{prompt}");
+        let _ = std::io::stderr().flush();
+        #[cfg(unix)]
+        let _ = std::process::Command::new("stty").arg("-echo").status();
+    }
+
+    let mut buf = String::new();
+    let read_res = stdin.read_line(&mut buf);
+
+    if is_tty {
+        #[cfg(unix)]
+        let _ = std::process::Command::new("stty").arg("echo").status();
+        eprintln!();
+    }
+
+    read_res.map_err(|e| format!("Failed to read input: {e}"))?;
+    Ok(buf.trim_end_matches(&['\r', '\n'][..]).to_string())
+}
+
+fn add_user_cli(username: &str, password: Option<String>, config: Option<PathBuf>) {
+    if let Err(e) = validate_username(username, "username") {
+        eprintln!("Invalid username: {e}");
+        std::process::exit(1);
+    }
+
+    let pw = match password {
+        Some(p) => p,
+        None => match read_secret_prompt(&format!("Sync password for '{username}': ")) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+    };
+
+    if pw.is_empty() {
+        eprintln!("Password cannot be empty");
+        std::process::exit(1);
+    }
+
+    let hash = match hash_token(&pw) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("Failed to hash password: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    let cfg_path = resolve_writable_config_path(config);
+    match upsert_user_in_toml(&cfg_path, username, &hash) {
+        Ok(updated) => {
+            let action = if updated { "Updated" } else { "Added" };
+            println!("{action} user '{username}' in {}", cfg_path.display());
+            println!("Restart cipherdeck-server if it is already running to pick up the change.");
+        }
+        Err(ConfigError::Io { path, source })
+            if source.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            eprintln!(
+                "Permission denied writing {}: {source}\nHint: try running with sudo: sudo cipherdeck-server add-user {username}",
+                path.display()
+            );
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("Failed to update {}: {e}", cfg_path.display());
+            std::process::exit(1);
+        }
+    }
+}
+
 fn hash_secret_cli(secret: Option<String>, label: &str) {
     let val = match secret {
         Some(s) => s,
-        None => {
-            let mut buf = String::new();
-            if let Err(e) = std::io::stdin().read_line(&mut buf) {
-                eprintln!("Failed to read {label} from stdin: {e}");
+        None => match read_secret_prompt(&format!("{label}: ")) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Failed to read {label}: {e}");
                 std::process::exit(1);
             }
-            buf.trim_end_matches(&['\r', '\n'][..]).to_string()
-        }
+        },
     };
     if val.is_empty() {
         eprintln!("{label} cannot be empty");

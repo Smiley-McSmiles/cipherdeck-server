@@ -1,0 +1,7 @@
+target/
+.session_secret
+*.cdeck
+*.meta.json
+.env
+data/
+dist/

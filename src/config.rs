@@ -1,0 +1,354 @@
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Config {
+    pub server: ServerConfig,
+    pub storage: StorageConfig,
+    pub auth: AuthConfig,
+    pub rate_limit: RateLimitConfig,
+    pub logging: LoggingConfig,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ServerConfig {
+    /// Address and port to bind to, e.g. "127.0.0.1:8443" or "0.0.0.0:8443".
+    pub listen: String,
+    /// Trust X-Forwarded-For / X-Real-IP headers from a reverse proxy (e.g. Caddy).
+    pub trust_proxy: bool,
+    /// Graceful shutdown timeout in seconds.
+    pub shutdown_timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct StorageConfig {
+    /// Directory where vaults and backups are stored.
+    pub data_dir: PathBuf,
+    /// Maximum allowed vault upload size in bytes (default: 64 MiB).
+    pub max_vault_size_bytes: usize,
+    /// Number of rotating backups to retain per vault (0 disables backups).
+    pub backups_keep: usize,
+    /// Validate the 96-byte .cdeck / .wsafe header magic on upload.
+    pub validate_cdeck_magic: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct UserAuthConfig {
+    pub username: String,
+    pub password_hash: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ScopedTokenConfig {
+    pub user: String,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct AuthConfig {
+    /// List of Argon2id PHC-encoded bearer token hashes (scoped to `_default` namespace).
+    pub token_hashes: Vec<String>,
+    /// Optional user-scoped static bearer token hashes (`[[auth.tokens]]`).
+    pub tokens: Vec<ScopedTokenConfig>,
+    /// Configured users for `POST /api/v1/login` (`[[auth.users]]`).
+    pub users: Vec<UserAuthConfig>,
+    /// Session token TTL in seconds (default: 30 days).
+    pub session_ttl_secs: u64,
+    /// Optional hex/utf8 secret for signing session tokens (if omitted, persisted in `<data_dir>/.session_secret`).
+    pub session_secret: Option<String>,
+    /// Cache verified static tokens in memory for this many seconds (0 disables cache).
+    pub token_cache_ttl_secs: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct RateLimitConfig {
+    /// Enable per-IP rate limiting.
+    pub enabled: bool,
+    /// Maximum requests per minute per client IP.
+    pub requests_per_minute: u32,
+    /// Maximum failed auth attempts per minute per client IP before temporary block.
+    pub auth_failures_per_minute: u32,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct LoggingConfig {
+    /// Tracing filter level (e.g. "info", "cipherdeck_server=debug,tower_http=info").
+    pub level: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            server: ServerConfig::default(),
+            storage: StorageConfig::default(),
+            auth: AuthConfig::default(),
+            rate_limit: RateLimitConfig::default(),
+            logging: LoggingConfig::default(),
+        }
+    }
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            listen: "127.0.0.1:8443".to_string(),
+            trust_proxy: false,
+            shutdown_timeout_secs: 10,
+        }
+    }
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: PathBuf::from("/var/lib/cipherdeck"),
+            max_vault_size_bytes: 64 * 1024 * 1024, // 64 MiB
+            backups_keep: 5,
+            validate_cdeck_magic: true,
+        }
+    }
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            token_hashes: Vec::new(),
+            tokens: Vec::new(),
+            users: Vec::new(),
+            session_ttl_secs: 30 * 24 * 60 * 60,
+            session_secret: None,
+            token_cache_ttl_secs: 300,
+        }
+    }
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            requests_per_minute: 120,
+            auth_failures_per_minute: 15,
+        }
+    }
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("failed to read config file {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("failed to parse TOML config: {0}")]
+    Toml(#[from] toml::de::Error),
+    #[error("invalid configuration: {0}")]
+    Validation(String),
+}
+
+impl Config {
+    /// Load configuration from an optional TOML file, then apply environment variable overrides.
+    pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
+        let mut cfg = match path {
+            Some(p) => {
+                let raw = std::fs::read_to_string(p).map_err(|source| ConfigError::Io {
+                    path: p.to_path_buf(),
+                    source,
+                })?;
+                toml::from_str::<Config>(&raw)?
+            }
+            None => Config::default(),
+        };
+
+        cfg.apply_env_overrides()?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Apply container-friendly `CIPHERDECK_*` environment variable overrides.
+    pub fn apply_env_overrides(&mut self) -> Result<(), ConfigError> {
+        if let Ok(val) = std::env::var("CIPHERDECK_LISTEN") {
+            if !val.trim().is_empty() {
+                self.server.listen = val;
+            }
+        }
+        if let Ok(val) = std::env::var("CIPHERDECK_TRUST_PROXY") {
+            self.server.trust_proxy = parse_bool(&val, "CIPHERDECK_TRUST_PROXY")?;
+        }
+        if let Ok(val) = std::env::var("CIPHERDECK_DATA_DIR") {
+            if !val.trim().is_empty() {
+                self.storage.data_dir = PathBuf::from(val);
+            }
+        }
+        if let Ok(val) = std::env::var("CIPHERDECK_MAX_VAULT_SIZE_BYTES") {
+            self.storage.max_vault_size_bytes = val.parse().map_err(|_| {
+                ConfigError::Validation("invalid CIPHERDECK_MAX_VAULT_SIZE_BYTES".into())
+            })?;
+        } else if let Ok(val) = std::env::var("CIPHERDECK_MAX_VAULT_SIZE_MB") {
+            let mb: usize = val.parse().map_err(|_| {
+                ConfigError::Validation("invalid CIPHERDECK_MAX_VAULT_SIZE_MB".into())
+            })?;
+            self.storage.max_vault_size_bytes = mb
+                .checked_mul(1024 * 1024)
+                .ok_or_else(|| ConfigError::Validation("CIPHERDECK_MAX_VAULT_SIZE_MB overflow".into()))?;
+        }
+        if let Ok(val) = std::env::var("CIPHERDECK_BACKUPS_KEEP") {
+            self.storage.backups_keep = val
+                .parse()
+                .map_err(|_| ConfigError::Validation("invalid CIPHERDECK_BACKUPS_KEEP".into()))?;
+        }
+        if let Ok(val) = std::env::var("CIPHERDECK_VALIDATE_MAGIC") {
+            self.storage.validate_cdeck_magic = parse_bool(&val, "CIPHERDECK_VALIDATE_MAGIC")?;
+        }
+        if let Ok(val) = std::env::var("CIPHERDECK_TOKEN_HASHES") {
+            let hashes: Vec<String> = val
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !hashes.is_empty() {
+                self.auth.token_hashes = hashes;
+            }
+        }
+        if let Ok(val) = std::env::var("CIPHERDECK_USERS") {
+            let mut users = Vec::new();
+            for entry in val.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                let (username, password_hash) = entry.split_once(':').ok_or_else(|| {
+                    ConfigError::Validation("CIPHERDECK_USERS entries must be username:argon2id_hash".into())
+                })?;
+                users.push(UserAuthConfig {
+                    username: username.trim().to_string(),
+                    password_hash: password_hash.trim().to_string(),
+                });
+            }
+            if !users.is_empty() {
+                self.auth.users = users;
+            }
+        }
+        if let Ok(val) = std::env::var("CIPHERDECK_SESSION_TTL_SECS") {
+            self.auth.session_ttl_secs = val.parse().map_err(|_| {
+                ConfigError::Validation("invalid CIPHERDECK_SESSION_TTL_SECS".into())
+            })?;
+        }
+        if let Ok(val) = std::env::var("CIPHERDECK_SESSION_SECRET") {
+            if !val.trim().is_empty() {
+                self.auth.session_secret = Some(val.trim().to_string());
+            }
+        }
+        if let Ok(val) = std::env::var("CIPHERDECK_RATE_LIMIT_PER_MIN") {
+            self.rate_limit.requests_per_minute = val.parse().map_err(|_| {
+                ConfigError::Validation("invalid CIPHERDECK_RATE_LIMIT_PER_MIN".into())
+            })?;
+        }
+        if let Ok(val) = std::env::var("CIPHERDECK_LOG_LEVEL") {
+            if !val.trim().is_empty() {
+                self.logging.level = val;
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.server
+            .listen
+            .parse::<SocketAddr>()
+            .map_err(|e| ConfigError::Validation(format!("invalid server.listen '{}': {e}", self.server.listen)))?;
+
+        if self.storage.max_vault_size_bytes < 1024 {
+            return Err(ConfigError::Validation(
+                "storage.max_vault_size_bytes must be at least 1024 bytes".into(),
+            ));
+        }
+
+        if self.auth.token_hashes.is_empty()
+            && self.auth.tokens.is_empty()
+            && self.auth.users.is_empty()
+        {
+            return Err(ConfigError::Validation(
+                "at least one of auth.token_hashes, auth.tokens, or auth.users must be configured".into(),
+            ));
+        }
+
+        for (i, hash) in self.auth.token_hashes.iter().enumerate() {
+            validate_argon2id_phc(hash, &format!("auth.token_hashes[{i}]"))?;
+        }
+
+        for (i, tok) in self.auth.tokens.iter().enumerate() {
+            validate_username(&tok.user, &format!("auth.tokens[{i}].user"))?;
+            validate_argon2id_phc(&tok.hash, &format!("auth.tokens[{i}].hash"))?;
+        }
+
+        for (i, user) in self.auth.users.iter().enumerate() {
+            validate_username(&user.username, &format!("auth.users[{i}].username"))?;
+            validate_argon2id_phc(&user.password_hash, &format!("auth.users[{i}].password_hash"))?;
+        }
+
+        Ok(())
+    }
+}
+
+fn validate_argon2id_phc(hash: &str, field: &str) -> Result<(), ConfigError> {
+    if !hash.starts_with("$argon2id$") {
+        return Err(ConfigError::Validation(format!(
+            "{field} must be an Argon2id PHC string starting with $argon2id$"
+        )));
+    }
+    argon2::PasswordHash::new(hash)
+        .map_err(|e| ConfigError::Validation(format!("{field} is invalid PHC hash: {e}")))?;
+    Ok(())
+}
+
+pub fn validate_username(name: &str, field: &str) -> Result<(), ConfigError> {
+    if name.is_empty() || name.len() > 64 {
+        return Err(ConfigError::Validation(format!(
+            "{field} must be between 1 and 64 characters"
+        )));
+    }
+    if name == "_default" {
+        return Err(ConfigError::Validation(format!(
+            "{field} cannot be '_default' (reserved for legacy token_hashes)"
+        )));
+    }
+    if name.contains("..") || name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return Err(ConfigError::Validation(format!(
+            "{field} contains invalid characters"
+        )));
+    }
+    let mut chars = name.chars();
+    let first = chars.next().unwrap();
+    if !first.is_ascii_alphanumeric() {
+        return Err(ConfigError::Validation(format!(
+            "{field} must start with an ASCII letter or digit"
+        )));
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-') {
+        return Err(ConfigError::Validation(format!(
+            "{field} may only contain ASCII letters, digits, '.', '_', and '-'"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_bool(val: &str, name: &str) -> Result<bool, ConfigError> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(ConfigError::Validation(format!("invalid boolean for {name}: {val}"))),
+    }
+}

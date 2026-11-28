@@ -1,0 +1,29 @@
+#!/bin/sh
+# Headless Cipherdeck-Server setup for Void Linux (runit)
+# Run as root from the repository root.
+set -eu
+
+BIN_PATH="${BIN_PATH:-target/release/cipherdeck-server}"
+if [ ! -x "$BIN_PATH" ]; then
+  echo "Building release binary..."
+  cargo build --release
+fi
+
+if ! id cipherdeck >/dev/null 2>&1; then
+  useradd --system --home-dir /var/lib/cipherdeck --shell /usr/sbin/nologin cipherdeck
+fi
+
+install -m 0755 "$BIN_PATH" /usr/local/bin/cipherdeck-server
+install -d -m 0750 -o cipherdeck -g cipherdeck /var/lib/cipherdeck
+install -d -m 0750 -o root -g cipherdeck /etc/cipherdeck
+
+if [ ! -f /etc/cipherdeck/cipherdeck-server.toml ]; then
+  install -m 0640 -o root -g cipherdeck cipherdeck-server.toml.example /etc/cipherdeck/cipherdeck-server.toml
+  echo "Created /etc/cipherdeck/cipherdeck-server.toml — add [[auth.users]] before starting."
+fi
+
+cp -r deploy/runit/cipherdeck-server /etc/sv/cipherdeck-server
+chmod +x /etc/sv/cipherdeck-server/run /etc/sv/cipherdeck-server/log/run
+ln -sfn /etc/sv/cipherdeck-server /var/service/cipherdeck-server
+
+echo "Void Linux runit service enabled at /var/service/cipherdeck-server (user: cipherdeck)."

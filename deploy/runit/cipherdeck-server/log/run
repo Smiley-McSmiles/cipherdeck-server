@@ -1,0 +1,3 @@
+#!/bin/sh
+install -d -o _log -g _log -m 0750 /var/log/cipherdeck-server 2>/dev/null || mkdir -p /var/log/cipherdeck-server
+exec svlogd -tt /var/log/cipherdeck-server

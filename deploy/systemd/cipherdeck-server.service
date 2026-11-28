@@ -1,0 +1,44 @@
+[Unit]
+Description=Cipherdeck encrypted .cdeck vault sync server
+Documentation=https://github.com/woosah/Cipherdeck-Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cipherdeck
+Group=cipherdeck
+ExecStart=/usr/local/bin/cipherdeck-server serve --config /etc/cipherdeck/cipherdeck-server.toml
+Restart=on-failure
+RestartSec=5s
+
+# Security hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+UMask=0077
+
+# State & configuration directories
+ReadWritePaths=/var/lib/cipherdeck
+ReadOnlyPaths=/etc/cipherdeck
+
+[Install]
+WantedBy=multi-user.target

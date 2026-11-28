@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Headless Cipherdeck-Server setup for Fedora / RHEL (systemd + SELinux + firewalld notes)
+# Run as root (or via sudo) from the repository root.
+set -euo pipefail
+
+BIN_PATH="${BIN_PATH:-target/release/cipherdeck-server}"
+if [[ ! -x "$BIN_PATH" ]]; then
+  echo "Building release binary..."
+  cargo build --release
+fi
+
+install -m 0755 "$BIN_PATH" /usr/local/bin/cipherdeck-server
+install -m 0644 deploy/systemd/sysusers-cipherdeck.conf /etc/sysusers.d/cipherdeck.conf
+install -m 0644 deploy/systemd/tmpfiles-cipherdeck.conf /etc/tmpfiles.d/cipherdeck.conf
+systemd-sysusers
+systemd-tmpfiles --create
+
+# Restore SELinux file contexts if SELinux is enforcing
+if command -v restorecon >/dev/null 2>&1; then
+  restorecon -v /usr/local/bin/cipherdeck-server || true
+  restorecon -Rv /var/lib/cipherdeck /etc/cipherdeck || true
+fi
+
+if [[ ! -f /etc/cipherdeck/cipherdeck-server.toml ]]; then
+  install -m 0640 -o root -g cipherdeck cipherdeck-server.toml.example /etc/cipherdeck/cipherdeck-server.toml
+  echo "Created /etc/cipherdeck/cipherdeck-server.toml — add [[auth.users]] (via 'cipherdeck-server hash-password') before starting."
+fi
+
+install -m 0644 deploy/systemd/cipherdeck-server.service /etc/systemd/system/cipherdeck-server.service
+systemctl daemon-reload
+systemctl enable --now cipherdeck-server
+
+# Optional: if exposing Caddy on 80/443 (keep 8443 bound to 127.0.0.1 behind Caddy):
+# firewall-cmd --permanent --add-service=http --add-service=https
+# firewall-cmd --reload
+
+echo "Cipherdeck-Server installed and enabled under user 'cipherdeck'."

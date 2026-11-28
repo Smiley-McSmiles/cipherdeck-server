@@ -1,0 +1,31 @@
+# Self-contained Caddyfile for Cipherdeck-Server
+#
+# Usage:
+#   - Production (automatic HTTPS via Let's Encrypt / ZeroSSL):
+#       CIPHERDECK_DOMAIN=vault.example.com caddy run --config Caddyfile
+#   - Local / LAN HTTPS (Caddy internal CA):
+#       CIPHERDECK_DOMAIN=localhost caddy run --config Caddyfile
+#   - Custom upstream (e.g., container service name):
+#       CIPHERDECK_UPSTREAM=cipherdeck-server:8443
+
+{$CIPHERDECK_DOMAIN:localhost} {
+	encode zstd gzip
+
+	# Security headers
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Match max_vault_size_bytes (64 MiB)
+	request_body {
+		max_size 65MB
+	}
+
+	reverse_proxy {$CIPHERDECK_UPSTREAM:127.0.0.1:8443} {
+		header_up X-Real-IP {remote_host}
+	}
+}

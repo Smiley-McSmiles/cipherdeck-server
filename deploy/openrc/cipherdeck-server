@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+
+name="cipherdeck-server"
+description="Cipherdeck encrypted .cdeck vault sync server"
+
+command="/usr/local/bin/cipherdeck-server"
+command_args="serve --config ${CIPHERDECK_CONFIG:-/etc/cipherdeck/cipherdeck-server.toml}"
+command_user="${CIPHERDECK_USER:-cipherdeck:cipherdeck}"
+supervisor="supervise-daemon"
+
+output_log="/var/log/cipherdeck-server/stdout.log"
+error_log="/var/log/cipherdeck-server/stderr.log"
+
+depend() {
+	need net
+	after firewall
+}
+
+start_pre() {
+	checkpath --directory --owner "${command_user}" --mode 0750 /var/lib/cipherdeck
+	checkpath --directory --owner "${command_user}" --mode 0750 /var/log/cipherdeck-server
+}

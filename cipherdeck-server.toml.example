@@ -1,0 +1,72 @@
+# Cipherdeck-Server configuration file
+# Copy to /etc/cipherdeck/cipherdeck-server.toml (or pass via --config / CIPHERDECK_CONFIG).
+# Environment variables (CIPHERDECK_*) override values set here.
+
+[server]
+# Address and port to listen on.
+# Use 127.0.0.1:8443 when behind a local reverse proxy like Caddy.
+# Use 0.0.0.0:8443 inside containers.
+listen = "127.0.0.1:8443"
+
+# Trust X-Forwarded-For / X-Real-IP headers from reverse proxy (Caddy, nginx, etc.).
+# Enable this when running behind Caddy so rate limiting uses the real client IP.
+trust_proxy = true
+
+# Graceful shutdown timeout in seconds.
+shutdown_timeout_secs = 10
+
+[storage]
+# Directory where encrypted .cdeck vaults and rotating backups are stored.
+data_dir = "/var/lib/cipherdeck"
+
+# Maximum allowed vault upload size in bytes (default: 64 MiB).
+max_vault_size_bytes = 67108864
+
+# Number of rotating backups to keep per vault before overwriting (0 disables backups).
+backups_keep = 5
+
+# Validate the 96-byte .cdeck / .wsafe header magic on upload.
+validate_cdeck_magic = true
+
+[auth]
+# 1. Recommended: User accounts for `POST /api/v1/login` (username + sync password).
+#    Each user gets their own isolated vault namespace (`vaults/<username>/`).
+#    Generate a password hash with:
+#      cipherdeck-server hash-password
+#
+# [[auth.users]]
+# username = "alice"
+# password_hash = "$argon2id$v=19$m=65536,t=3,p=4$..."
+
+# 2. Optional: User-scoped static bearer tokens (`Authorization: Bearer <token>`).
+#    Generate a token + hash with:
+#      cipherdeck-server gen-token
+#
+# [[auth.tokens]]
+# user = "alice"
+# hash = "$argon2id$v=19$m=65536,t=3,p=4$..."
+
+# 3. Legacy/single-tenant static bearer token hashes (scoped to `_default` namespace).
+token_hashes = [
+  # "$argon2id$v=19$m=65536,t=3,p=4$..."
+]
+
+# Session token lifetime for `POST /api/v1/login` in seconds (default: 30 days).
+session_ttl_secs = 2592000
+
+# Optional signing secret for session tokens. If omitted, a random 256-bit key is
+# persisted to `<data_dir>/.session_secret` (0600) so logins survive restarts.
+# session_secret = "change-me-to-a-long-random-string"
+
+# In-memory cache TTL (in seconds) for verified static tokens (keyed by per-process random BLAKE3 key).
+# Set to 0 to disable caching.
+token_cache_ttl_secs = 300
+
+[rate_limit]
+enabled = true
+requests_per_minute = 120
+auth_failures_per_minute = 15
+
+[logging]
+# Tracing log level (overridden by RUST_LOG or CIPHERDECK_LOG_LEVEL).
+level = "info"

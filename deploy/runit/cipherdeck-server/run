@@ -1,0 +1,5 @@
+#!/bin/sh
+exec 2>&1
+umask 0077
+install -d -o cipherdeck -g cipherdeck -m 0750 /var/lib/cipherdeck
+exec chpst -u cipherdeck:cipherdeck /usr/local/bin/cipherdeck-server serve --config /etc/cipherdeck/cipherdeck-server.toml

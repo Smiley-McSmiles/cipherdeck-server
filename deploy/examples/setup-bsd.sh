@@ -3,11 +3,19 @@
 # Run as root from the repository root after `cargo build --release`.
 set -eu
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+cd "$REPO_ROOT"
+
 OS="$(uname -s)"
-BIN_PATH="${BIN_PATH:-target/release/cipherdeck-server}"
+BIN_PATH="${BIN_PATH:-$REPO_ROOT/target/release/cipherdeck-server}"
 if [ ! -x "$BIN_PATH" ]; then
   echo "Building release binary..."
-  cargo build --release
+  if [ -n "${SUDO_USER:-}" ] && command -v sudo >/dev/null 2>&1; then
+    sudo -u "$SUDO_USER" env PATH="$PATH" cargo build --release
+  else
+    cargo build --release
+  fi
 fi
 
 install -m 0755 "$BIN_PATH" /usr/local/bin/cipherdeck-server

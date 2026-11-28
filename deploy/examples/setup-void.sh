@@ -3,10 +3,18 @@
 # Run as root from the repository root.
 set -eu
 
-BIN_PATH="${BIN_PATH:-target/release/cipherdeck-server}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+cd "$REPO_ROOT"
+
+BIN_PATH="${BIN_PATH:-$REPO_ROOT/target/release/cipherdeck-server}"
 if [ ! -x "$BIN_PATH" ]; then
   echo "Building release binary..."
-  cargo build --release
+  if [ -n "${SUDO_USER:-}" ]; then
+    sudo -u "$SUDO_USER" env PATH="$PATH" cargo build --release
+  else
+    cargo build --release
+  fi
 fi
 
 if ! id cipherdeck >/dev/null 2>&1; then

@@ -2,6 +2,10 @@
 # Rootless / headless Podman example for Cipherdeck-Server (with optional Caddy via compose.yaml)
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+cd "$REPO_ROOT"
+
 IMAGE="${IMAGE:-ghcr.io/smiley-mcsmiles/cipherdeck-server:0.1.0}"
 DATA_VOL="${DATA_VOL:-cipherdeck_data}"
 

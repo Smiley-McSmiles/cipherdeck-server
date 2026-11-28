@@ -218,7 +218,7 @@ async fn run_server(config_path: Option<PathBuf>) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
-fn read_secret_prompt(prompt: &str) -> Result<String, String> {
+fn read_secret_line(prompt: &str) -> Result<String, String> {
     use std::io::{IsTerminal, Write};
     let stdin = std::io::stdin();
     let is_tty = stdin.is_terminal();
@@ -242,6 +242,18 @@ fn read_secret_prompt(prompt: &str) -> Result<String, String> {
     Ok(buf.trim_end_matches(&['\r', '\n'][..]).to_string())
 }
 
+fn read_secret_confirmed(prompt: &str, confirm_prompt: &str) -> Result<String, String> {
+    use std::io::IsTerminal;
+    let first = read_secret_line(prompt)?;
+    if std::io::stdin().is_terminal() {
+        let second = read_secret_line(confirm_prompt)?;
+        if first != second {
+            return Err("Passwords do not match".to_string());
+        }
+    }
+    Ok(first)
+}
+
 fn add_user_cli(username: &str, password: Option<String>, config: Option<PathBuf>) {
     if let Err(e) = validate_username(username, "username") {
         eprintln!("Invalid username: {e}");
@@ -250,7 +262,10 @@ fn add_user_cli(username: &str, password: Option<String>, config: Option<PathBuf
 
     let pw = match password {
         Some(p) => p,
-        None => match read_secret_prompt(&format!("Sync password for '{username}': ")) {
+        None => match read_secret_confirmed(
+            &format!("Sync password for '{username}': "),
+            "Confirm password: ",
+        ) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("{e}");
@@ -298,13 +313,20 @@ fn add_user_cli(username: &str, password: Option<String>, config: Option<PathBuf
 fn hash_secret_cli(secret: Option<String>, label: &str) {
     let val = match secret {
         Some(s) => s,
-        None => match read_secret_prompt(&format!("{label}: ")) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("Failed to read {label}: {e}");
-                std::process::exit(1);
+        None => {
+            let res = if label == "Password" {
+                read_secret_confirmed("Password: ", "Confirm password: ")
+            } else {
+                read_secret_line(&format!("{label}: "))
+            };
+            match res {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
             }
-        },
+        }
     };
     if val.is_empty() {
         eprintln!("{label} cannot be empty");

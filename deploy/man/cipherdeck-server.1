@@ -1,0 +1,77 @@
+.TH CIPHERDECK-SERVER 1 "2026-11-28" "cipherdeck-server 0.1.0" "User Commands"
+.SH NAME
+cipherdeck-server \- zero-knowledge encrypted .cdeck vault sync backend
+.SH SYNOPSIS
+.B cipherdeck-server
+[\fIOPTIONS\fR] [\fICOMMAND\fR]
+.SH DESCRIPTION
+.B cipherdeck-server
+is a lightweight, fast, zero-knowledge HTTP sync server for encrypted
+.B .cdeck
+vaults. It stores opaque encrypted vault blobs with per-user namespaces,
+atomic writes, rotating backups, SHA-256 ETag deduplication, Argon2id
+authentication, and per-IP rate limiting.
+.SH COMMANDS
+.TP
+.B serve \fR[\fB\-c\fR, \fB\-\-config\fR \fIPATH\fR]
+Start the HTTP sync server (default if no command is given).
+.TP
+.B add-user \fIUSERNAME\fR [\fB\-p\fR, \fB\-\-password\fR \fIPASSWORD\fR] [\fB\-c\fR, \fB\-\-config\fR \fIPATH\fR]
+Add or update a \fB[[auth.users]]\fR entry in the TOML configuration file.
+Prompts interactively (or reads from stdin) if \fB\-\-password\fR is omitted,
+hashes the password with Argon2id, and atomically updates the config file
+(defaults to \fI/etc/cipherdeck/cipherdeck-server.toml\fR if present, else
+\fI./cipherdeck-server.toml\fR). Run with \fBsudo\fR when editing
+\fI/etc/cipherdeck/cipherdeck-server.toml\fR.
+.TP
+.B hash-password \fR[\fIPASSWORD\fR] [\fB\-u\fR, \fB\-\-username\fR \fIUSERNAME\fR] [\fB\-c\fR, \fB\-\-config\fR \fIPATH\fR]
+Hash a sync password with Argon2id. If \fB\-\-username\fR is supplied,
+adds or updates that user directly in the TOML configuration file; otherwise
+prints the PHC hash to stdout.
+.TP
+.B gen-token
+Generate a cryptographically random static bearer token and print both the
+plaintext token and its Argon2id PHC hash.
+.TP
+.B hash-token \fR[\fITOKEN\fR]
+Hash an existing bearer token with Argon2id and print the PHC hash to stdout.
+.TP
+.B check-config \fR[\fB\-c\fR, \fB\-\-config\fR \fIPATH\fR]
+Validate the TOML configuration file and environment variable overrides and exit.
+.SH OPTIONS
+.TP
+.BR \-c ", " \-\-config " " \fIPATH\fR
+Path to the TOML configuration file (also read from \fBCIPHERDECK_CONFIG\fR).
+.TP
+.BR \-h ", " \-\-help
+Print help information.
+.TP
+.BR \-V ", " \-\-version
+Print version information.
+.SH ENVIRONMENT
+.TP
+.B CIPHERDECK_CONFIG
+Default configuration file path.
+.TP
+.B CIPHERDECK_LISTEN
+Override \fBserver.listen\fR (default: \fI127.0.0.1:8443\fR).
+.TP
+.B CIPHERDECK_DATA_DIR
+Override \fBstorage.data_dir\fR (default: \fI/var/lib/cipherdeck\fR).
+.TP
+.B CIPHERDECK_USERS
+Comma-separated \fIusername:argon2id_hash\fR pairs for container deployments.
+.TP
+.B CIPHERDECK_TOKEN_HASHES
+Comma-separated Argon2id PHC hashes for static bearer tokens.
+.SH FILES
+.TP
+.I /etc/cipherdeck/cipherdeck-server.toml
+Default server configuration file (mode 0640, root:cipherdeck).
+.TP
+.I /var/lib/cipherdeck
+Default data directory for encrypted vaults and rotating backups.
+.SH SEE ALSO
+Project home, documentation, and issue tracker:
+.br
+https://github.com/Smiley-McSmiles/cipherdeck-server

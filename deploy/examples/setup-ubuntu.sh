@@ -18,6 +18,7 @@ if [[ ! -x "$BIN_PATH" ]]; then
 fi
 
 install -Dm 0755 "$BIN_PATH" /usr/local/bin/cipherdeck-server
+install -Dm 0644 deploy/man/cipherdeck-server.1 /usr/local/share/man/man1/cipherdeck-server.1
 install -Dm 0644 deploy/systemd/sysusers-cipherdeck.conf /etc/sysusers.d/cipherdeck.conf
 install -Dm 0644 deploy/systemd/tmpfiles-cipherdeck.conf /etc/tmpfiles.d/cipherdeck.conf
 systemd-sysusers

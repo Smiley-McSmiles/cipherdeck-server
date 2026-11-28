@@ -22,6 +22,7 @@ if ! id cipherdeck >/dev/null 2>&1; then
 fi
 
 install -Dm 0755 "$BIN_PATH" /usr/local/bin/cipherdeck-server
+install -Dm 0644 deploy/man/cipherdeck-server.1 /usr/local/share/man/man1/cipherdeck-server.1
 install -d -m 0750 -o cipherdeck -g cipherdeck /var/lib/cipherdeck
 install -d -m 0750 -o root -g cipherdeck /etc/cipherdeck
 

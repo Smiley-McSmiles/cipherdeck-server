@@ -18,8 +18,9 @@ if [ ! -x "$BIN_PATH" ]; then
   fi
 fi
 
-mkdir -p /usr/local/bin
+mkdir -p /usr/local/bin /usr/local/share/man/man1
 install -m 0755 "$BIN_PATH" /usr/local/bin/cipherdeck-server
+install -m 0644 deploy/man/cipherdeck-server.1 /usr/local/share/man/man1/cipherdeck-server.1
 
 if [ "$OS" = "FreeBSD" ]; then
   if ! pw groupshow cipherdeck >/dev/null 2>&1; then

@@ -56,6 +56,41 @@ Copy [`cipherdeck-server.toml.example`](cipherdeck-server.toml.example) to `/etc
 
 ---
 
+## CLI & User Management
+
+Run `cipherdeck-server --help` (or `man cipherdeck-server` after installing with the setup scripts) for full CLI documentation, or visit the [GitHub repository](https://github.com/Smiley-McSmiles/cipherdeck-server).
+
+### Subcommands
+
+| Command | Purpose |
+| :--- | :--- |
+| `cipherdeck-server serve [--config <PATH>]` | Start the HTTP sync server (default) |
+| `cipherdeck-server add-user <USERNAME> [--password <PW>] [--config <PATH>]` | Add or update a `[[auth.users]]` entry directly in `cipherdeck-server.toml` |
+| `cipherdeck-server hash-password [PW] [--username <USER>] [--config <PATH>]` | Hash a sync password with Argon2id (writes to TOML if `--username` is given) |
+| `cipherdeck-server gen-token` | Generate a random static bearer token + its Argon2id PHC hash |
+| `cipherdeck-server hash-token [TOKEN]` | Hash an existing bearer token with Argon2id |
+| `cipherdeck-server check-config [--config <PATH>]` | Validate the TOML config + environment overrides and exit |
+
+### Creating & Updating Users
+
+Because `/etc/cipherdeck/cipherdeck-server.toml` is owned by `root:cipherdeck` (`0640`), run user-management commands with `sudo`:
+
+```bash
+# Interactive password prompt (hidden input), writes [[auth.users]] to /etc/cipherdeck/cipherdeck-server.toml
+sudo cipherdeck-server add-user alice
+
+# Equivalent using hash-password --username
+sudo cipherdeck-server hash-password --username alice
+
+# Specify a custom config file path
+cipherdeck-server add-user alice --config ./cipherdeck-server.toml
+```
+
+> [!TIP]
+> Restart `cipherdeck-server` (e.g., `sudo systemctl restart cipherdeck-server`) after adding or updating users so the running process reloads the configuration.
+
+---
+
 ## Configuration (`cipherdeck-server.toml`)
 
 See [`cipherdeck-server.toml.example`](cipherdeck-server.toml.example) for all options.

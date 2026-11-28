@@ -161,6 +161,47 @@ CIPHERDECK_DOMAIN=vault.example.com caddy run --config deploy/caddy/Caddyfile
 CIPHERDECK_DOMAIN=localhost caddy run --config deploy/caddy/Caddyfile
 ```
 
+### Domain, Reverse Proxy (Caddy) & Custom Port Setup
+
+Keep `cipherdeck-server` bound to `127.0.0.1:8443` (plain HTTP, with `trust_proxy = true` in `cipherdeck-server.toml`) and let Caddy terminate TLS in front of it.
+
+#### Option A: Subdomain on Standard HTTPS (`443`)
+
+Use this when port `443` is available on your server (recommended):
+
+1. **Create a DNS record** pointing your subdomain (e.g. `vault.example.com`) to your server's public IP (`A` / `AAAA`, or `CNAME` to your apex domain).
+2. **Open ports `80` and `443`** in your firewall (port `80` is used for Let's Encrypt/ZeroSSL HTTP-01 challenges and HTTP→HTTPS redirects):
+   ```bash
+   # firewalld (Fedora / RHEL / AlmaLinux)
+   sudo firewall-cmd --permanent --add-service=http --add-service=https && sudo firewall-cmd --reload
+   # or ufw (Ubuntu / Debian)
+   sudo ufw allow 80/tcp && sudo ufw allow 443/tcp
+   ```
+3. **Run Caddy** with your subdomain:
+   ```bash
+   CIPHERDECK_DOMAIN=vault.example.com caddy run --config deploy/caddy/Caddyfile
+   ```
+4. **Connect from CipherDeck**: enter `https://vault.example.com` as the Server URL in the GTK or Android app.
+
+#### Option B: Existing Domain on a Custom HTTPS Port (e.g. `example.com:9443`)
+
+Use this when port `443` is already occupied by another web server on `example.com`:
+
+1. **Keep `cipherdeck-server` on `127.0.0.1:8443`** (plain HTTP behind Caddy, `trust_proxy = true`).
+2. **Configure Caddy on the custom port** (e.g. `9443`) using `CIPHERDECK_DOMAIN=example.com:9443` (or in your existing Caddy/nginx config):
+   ```bash
+   CIPHERDECK_DOMAIN=example.com:9443 caddy run --config deploy/caddy/Caddyfile
+   ```
+   *(If port `80` is also in use by another web server, Caddy will automatically use TLS-ALPN-01 on `443` if free, or you can point `tls` in the Caddyfile to your existing cert/key or use DNS-01.)*
+3. **Open the custom port** in your firewall (do **not** expose `8443` publicly):
+   ```bash
+   # firewalld
+   sudo firewall-cmd --permanent --add-port=9443/tcp && sudo firewall-cmd --reload
+   # or ufw
+   sudo ufw allow 9443/tcp
+   ```
+4. **Connect from CipherDeck**: enter `https://example.com:9443` as the Server URL in the GTK or Android app.
+
 ### 2. systemd / runit / OpenRC
 
 - **systemd**: [`deploy/systemd/cipherdeck-server.service`](deploy/systemd/cipherdeck-server.service), [`sysusers-cipherdeck.conf`](deploy/systemd/sysusers-cipherdeck.conf), [`tmpfiles-cipherdeck.conf`](deploy/systemd/tmpfiles-cipherdeck.conf)

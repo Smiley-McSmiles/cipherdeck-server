@@ -494,21 +494,17 @@ pub fn split_domain_host_port(domain: &str) -> (&str, Option<u16>) {
 }
 
 fn atomic_write_text(path: &Path, content: &str, default_mode: u32) -> Result<(), ConfigError> {
-    let existing_mode = if path.exists() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(path)
-                .ok()
-                .map(|m| m.permissions().mode() & 0o777)
-        }
-        #[cfg(not(unix))]
-        {
-            None
-        }
+    #[cfg(unix)]
+    let existing_meta = if path.exists() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        std::fs::metadata(path)
+            .ok()
+            .map(|m| (m.permissions().mode() & 0o777, m.uid(), m.gid()))
     } else {
         None
     };
+    #[cfg(not(unix))]
+    let existing_mode: Option<u32> = None;
 
     let parent = path
         .parent()
@@ -527,12 +523,17 @@ fn atomic_write_text(path: &Path, content: &str, default_mode: u32) -> Result<()
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(existing_mode.unwrap_or(default_mode));
+            let mode = existing_meta.map(|(m, _, _)| m).unwrap_or(default_mode);
+            opts.mode(mode);
         }
         let mut f = opts.open(&tmp_path)?;
         f.write_all(content.as_bytes())?;
         f.sync_all()?;
         drop(f);
+        #[cfg(unix)]
+        if let Some((_, uid, gid)) = existing_meta {
+            let _ = std::os::unix::fs::chown(&tmp_path, Some(uid), Some(gid));
+        }
         std::fs::rename(&tmp_path, path)?;
         Ok(())
     })();

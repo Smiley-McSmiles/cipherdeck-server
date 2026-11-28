@@ -31,9 +31,18 @@ if [[ ! -f /etc/cipherdeck/cipherdeck-server.toml ]]; then
   echo "Created /etc/cipherdeck/cipherdeck-server.toml — add a user with: sudo cipherdeck-server add-user <username>"
 fi
 
+install -Dm 0644 deploy/caddy/Caddyfile /etc/cipherdeck/Caddyfile
+if [[ ! -f /etc/cipherdeck/caddy.env ]]; then
+  install -m 0640 -o root -g cipherdeck deploy/caddy/caddy.env.example /etc/cipherdeck/caddy.env
+  echo "Created /etc/cipherdeck/caddy.env — edit CIPHERDECK_DOMAIN for your domain/port."
+fi
+
 install -Dm 0644 deploy/systemd/cipherdeck-server.service /etc/systemd/system/cipherdeck-server.service
+install -Dm 0644 deploy/systemd/cipherdeck-caddy.service /etc/systemd/system/cipherdeck-caddy.service
 systemctl daemon-reload
 systemctl enable --now cipherdeck-server
 
-echo "Cipherdeck-Server is running under user 'cipherdeck'. Status:"
+echo "Cipherdeck-Server is running under user 'cipherdeck'."
+echo "To enable persistent Caddy HTTPS reverse proxy: edit /etc/cipherdeck/caddy.env and run:"
+echo "  sudo systemctl enable --now cipherdeck-caddy"
 systemctl status cipherdeck-server --no-pager || true

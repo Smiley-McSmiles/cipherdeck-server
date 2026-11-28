@@ -177,22 +177,30 @@ Use this when port `443` is available on your server (recommended):
    # or ufw (Ubuntu / Debian)
    sudo ufw allow 80/tcp && sudo ufw allow 443/tcp
    ```
-3. **Run Caddy** with your subdomain:
-   ```bash
-   CIPHERDECK_DOMAIN=vault.example.com caddy run --config deploy/caddy/Caddyfile
+3. **Configure Caddy** by editing `/etc/cipherdeck/caddy.env` (installed by the setup scripts from [`deploy/caddy/caddy.env.example`](deploy/caddy/caddy.env.example)):
+   ```ini
+   CIPHERDECK_DOMAIN=vault.example.com
+   CIPHERDECK_UPSTREAM=127.0.0.1:8443
    ```
-4. **Connect from CipherDeck**: enter `https://vault.example.com` as the Server URL in the GTK or Android app.
+   *(Or edit `/etc/cipherdeck/Caddyfile` directly if you need custom Caddy directives.)*
+4. **Enable & start the persistent Caddy service**:
+   ```bash
+   sudo systemctl enable --now cipherdeck-caddy
+   ```
+   *(For one-off foreground testing without systemd: `CIPHERDECK_DOMAIN=vault.example.com caddy run --config deploy/caddy/Caddyfile`.)*
+5. **Connect from CipherDeck**: enter `https://vault.example.com` as the Server URL in the GTK or Android app.
 
 #### Option B: Existing Domain on a Custom HTTPS Port (e.g. `example.com:9443`)
 
 Use this when port `443` is already occupied by another web server on `example.com`:
 
 1. **Keep `cipherdeck-server` on `127.0.0.1:8443`** (plain HTTP behind Caddy, `trust_proxy = true`).
-2. **Configure Caddy on the custom port** (e.g. `9443`) using `CIPHERDECK_DOMAIN=example.com:9443` (or in your existing Caddy/nginx config):
-   ```bash
-   CIPHERDECK_DOMAIN=example.com:9443 caddy run --config deploy/caddy/Caddyfile
+2. **Configure Caddy on the custom port** by editing `/etc/cipherdeck/caddy.env` (or `/etc/cipherdeck/Caddyfile`):
+   ```ini
+   CIPHERDECK_DOMAIN=example.com:9443
+   CIPHERDECK_UPSTREAM=127.0.0.1:8443
    ```
-   *(If port `80` is also in use by another web server, Caddy will automatically use TLS-ALPN-01 on `443` if free, or you can point `tls` in the Caddyfile to your existing cert/key or use DNS-01.)*
+   *(If port `80` is also in use by another web server, Caddy will automatically use TLS-ALPN-01 on `443` if free, or you can point `tls` in `/etc/cipherdeck/Caddyfile` to your existing cert/key or use DNS-01.)*
 3. **Open the custom port** in your firewall (do **not** expose `8443` publicly):
    ```bash
    # firewalld
@@ -200,7 +208,12 @@ Use this when port `443` is already occupied by another web server on `example.c
    # or ufw
    sudo ufw allow 9443/tcp
    ```
-4. **Connect from CipherDeck**: enter `https://example.com:9443` as the Server URL in the GTK or Android app.
+4. **Enable & start the persistent Caddy service**:
+   ```bash
+   sudo systemctl enable --now cipherdeck-caddy
+   ```
+   *(After any later edit to `/etc/cipherdeck/caddy.env` or `/etc/cipherdeck/Caddyfile`, run `sudo systemctl restart cipherdeck-caddy`.)*
+5. **Connect from CipherDeck**: enter `https://example.com:9443` as the Server URL in the GTK or Android app.
 
 ### 2. systemd / runit / OpenRC
 

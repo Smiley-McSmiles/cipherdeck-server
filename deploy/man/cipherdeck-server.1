@@ -36,12 +36,20 @@ plaintext token and its Argon2id PHC hash.
 .B hash-token \fR[\fITOKEN\fR]
 Hash an existing bearer token with Argon2id and print the PHC hash to stdout.
 .TP
+.B set-domain \fIDOMAIN\fR [\fB\-\-caddy\-env\fR \fIPATH\fR]
+Set \fBCIPHERDECK_DOMAIN\fR in \fI/etc/cipherdeck/caddy.env\fR (or \fI./caddy.env\fR)
+for the \fBcipherdeck-caddy\fR systemd service (e.g. \fIvault.example.com\fR or
+\fIexample.com:9443\fR). Can also be invoked as \fBcipherdeck-server --domain\fR \fIDOMAIN\fR.
+.TP
 .B check-config \fR[\fB\-c\fR, \fB\-\-config\fR \fIPATH\fR]
 Validate the TOML configuration file and environment variable overrides and exit.
 .SH OPTIONS
 .TP
 .BR \-c ", " \-\-config " " \fIPATH\fR
 Path to the TOML configuration file (also read from \fBCIPHERDECK_CONFIG\fR).
+.TP
+.BR \-\-domain " " \fIDOMAIN\fR
+Shorthand for \fBset-domain\fR \fIDOMAIN\fR when invoked without a subcommand.
 .TP
 .BR \-h ", " \-\-help
 Print help information.

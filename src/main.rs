@@ -11,7 +11,8 @@ use cipherdeck_server::auth::{
     generate_token, hash_token, load_or_create_session_key, TokenVerifier,
 };
 use cipherdeck_server::config::{
-    resolve_writable_config_path, upsert_user_in_toml, validate_username, Config, ConfigError,
+    resolve_writable_caddy_env_path, resolve_writable_config_path, upsert_caddy_domain,
+    upsert_user_in_toml, validate_caddy_domain, validate_username, Config, ConfigError,
 };
 use cipherdeck_server::rate_limit::RateLimiter;
 use cipherdeck_server::storage::VaultStorage;
@@ -29,6 +30,14 @@ struct Cli {
     /// Path to TOML configuration file
     #[arg(short, long, env = "CIPHERDECK_CONFIG")]
     config: Option<PathBuf>,
+
+    /// Set CIPHERDECK_DOMAIN in /etc/cipherdeck/caddy.env (shorthand for `set-domain <DOMAIN>`)
+    #[arg(long, value_name = "DOMAIN")]
+    domain: Option<String>,
+
+    /// Path to Caddy environment file (used with --domain; defaults to /etc/cipherdeck/caddy.env if present)
+    #[arg(long, value_name = "PATH")]
+    caddy_env: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -67,6 +76,14 @@ enum Commands {
         /// Path to TOML configuration file (defaults to /etc/cipherdeck/cipherdeck-server.toml if present)
         #[arg(short, long, env = "CIPHERDECK_CONFIG")]
         config: Option<PathBuf>,
+    },
+    /// Set CIPHERDECK_DOMAIN in caddy.env (e.g. vault.example.com or example.com:9443)
+    SetDomain {
+        /// Domain (and optional custom port) for Caddy to serve
+        domain: String,
+        /// Path to Caddy environment file (defaults to /etc/cipherdeck/caddy.env if present)
+        #[arg(long, value_name = "PATH")]
+        caddy_env: Option<PathBuf>,
     },
     /// Validate configuration file + environment overrides and exit
     CheckConfig {
@@ -117,6 +134,9 @@ async fn main() {
             let path = config.or(cli.config);
             add_user_cli(&username, password, path);
         }
+        Some(Commands::SetDomain { domain, caddy_env }) => {
+            set_domain_cli(&domain, caddy_env.or(cli.caddy_env));
+        }
         Some(Commands::CheckConfig { config }) => {
             let path = config.or(cli.config);
             match Config::load(path.as_deref()) {
@@ -143,7 +163,9 @@ async fn main() {
             }
         }
         None => {
-            if let Err(e) = run_server(cli.config).await {
+            if let Some(domain) = cli.domain {
+                set_domain_cli(&domain, cli.caddy_env);
+            } else if let Err(e) = run_server(cli.config).await {
                 eprintln!("Server error: {e}");
                 std::process::exit(1);
             }
@@ -305,6 +327,36 @@ fn add_user_cli(username: &str, password: Option<String>, config: Option<PathBuf
         }
         Err(e) => {
             eprintln!("Failed to update {}: {e}", cfg_path.display());
+            std::process::exit(1);
+        }
+    }
+}
+
+fn set_domain_cli(domain: &str, caddy_env: Option<PathBuf>) {
+    if let Err(e) = validate_caddy_domain(domain) {
+        eprintln!("Invalid domain: {e}");
+        std::process::exit(1);
+    }
+
+    let env_path = resolve_writable_caddy_env_path(caddy_env);
+    match upsert_caddy_domain(&env_path, domain) {
+        Ok(()) => {
+            println!("Updated CIPHERDECK_DOMAIN={domain} in {}", env_path.display());
+            println!("Apply changes with:");
+            println!("  sudo systemctl restart cipherdeck-caddy");
+            println!("(Or if not yet enabled: sudo systemctl enable --now cipherdeck-caddy)");
+        }
+        Err(ConfigError::Io { path, source })
+            if source.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            eprintln!(
+                "Permission denied writing {}: {source}\nHint: try running with sudo: sudo cipherdeck-server set-domain {domain}",
+                path.display()
+            );
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("Failed to update {}: {e}", env_path.display());
             std::process::exit(1);
         }
     }

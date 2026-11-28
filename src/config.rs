@@ -460,6 +460,114 @@ pub fn upsert_user_in_toml(
     Ok(updated)
 }
 
+/// Validate a Caddy domain / host:port string (non-empty, no whitespace or control characters).
+pub fn validate_caddy_domain(domain: &str) -> Result<&str, ConfigError> {
+    if domain.is_empty() || domain.len() > 253 {
+        return Err(ConfigError::Validation(
+            "domain must be between 1 and 253 characters".into(),
+        ));
+    }
+    if domain.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(ConfigError::Validation(
+            "domain cannot contain whitespace or control characters".into(),
+        ));
+    }
+    Ok(domain)
+}
+
+/// Resolve the `caddy.env` path for `set-domain` / `--domain`.
+pub fn resolve_writable_caddy_env_path(explicit: Option<PathBuf>) -> PathBuf {
+    if let Some(p) = explicit {
+        return p;
+    }
+    let etc_path = PathBuf::from("/etc/cipherdeck/caddy.env");
+    if etc_path.exists() {
+        etc_path
+    } else {
+        PathBuf::from("caddy.env")
+    }
+}
+
+/// Update or insert `CIPHERDECK_DOMAIN=<domain>` in a `caddy.env` file, preserving comments/other vars.
+pub fn upsert_caddy_domain(env_path: &Path, domain: &str) -> Result<(), ConfigError> {
+    validate_caddy_domain(domain)?;
+
+    let (existing_raw, existing_mode) = if env_path.exists() {
+        let raw = std::fs::read_to_string(env_path).map_err(|source| ConfigError::Io {
+            path: env_path.to_path_buf(),
+            source,
+        })?;
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(env_path)
+                .ok()
+                .map(|m| m.permissions().mode() & 0o777)
+        };
+        #[cfg(not(unix))]
+        let mode: Option<u32> = None;
+        (raw, mode)
+    } else {
+        (String::new(), None)
+    };
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for line in existing_raw.lines() {
+        if line.trim_start().starts_with("CIPHERDECK_DOMAIN=") {
+            if !replaced {
+                out_lines.push(format!("CIPHERDECK_DOMAIN={domain}"));
+                replaced = true;
+            }
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+    if !replaced {
+        out_lines.push(format!("CIPHERDECK_DOMAIN={domain}"));
+    }
+
+    let mut rendered = out_lines.join("\n");
+    rendered.push('\n');
+
+    let parent = env_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
+        path: parent.to_path_buf(),
+        source,
+    })?;
+
+    let tmp_path = parent.join(format!(".tmp.caddy.env.{}", uuid::Uuid::new_v4()));
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(existing_mode.unwrap_or(0o640));
+        }
+        let mut f = opts.open(&tmp_path)?;
+        f.write_all(rendered.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp_path, env_path)?;
+        Ok(())
+    })();
+
+    if let Err(source) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(ConfigError::Io {
+            path: env_path.to_path_buf(),
+            source,
+        });
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,6 +602,31 @@ mod tests {
         let loaded2 = Config::load(Some(&cfg_path)).unwrap();
         assert_eq!(loaded2.auth.users.len(), 1);
         assert_eq!(loaded2.auth.users[0].password_hash, hash2);
+    }
+
+    #[test]
+    fn upsert_caddy_domain_preserves_comments_and_updates() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let env_path = dir.path().join("caddy.env");
+        std::fs::write(
+            &env_path,
+            "# Caddy settings\nCIPHERDECK_DOMAIN=localhost\nCIPHERDECK_UPSTREAM=127.0.0.1:8443\n",
+        )
+        .unwrap();
+
+        upsert_caddy_domain(&env_path, "vault.example.com").unwrap();
+        let after1 = std::fs::read_to_string(&env_path).unwrap();
+        assert!(after1.contains("# Caddy settings"));
+        assert!(after1.contains("CIPHERDECK_DOMAIN=vault.example.com"));
+        assert!(after1.contains("CIPHERDECK_UPSTREAM=127.0.0.1:8443"));
+        assert!(!after1.contains("CIPHERDECK_DOMAIN=localhost"));
+
+        upsert_caddy_domain(&env_path, "example.com:8449").unwrap();
+        let after2 = std::fs::read_to_string(&env_path).unwrap();
+        assert!(after2.contains("CIPHERDECK_DOMAIN=example.com:8449"));
+
+        assert!(upsert_caddy_domain(&env_path, "bad domain").is_err());
+        assert!(upsert_caddy_domain(&env_path, "").is_err());
     }
 }
 

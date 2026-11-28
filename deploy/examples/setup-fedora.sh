@@ -43,6 +43,19 @@ if [[ ! -f /etc/cipherdeck/caddy.env ]]; then
   echo "Created /etc/cipherdeck/caddy.env — edit CIPHERDECK_DOMAIN for your domain/port."
 fi
 
+if ! command -v caddy >/dev/null 2>&1; then
+  echo "Installing Caddy..."
+  if ! dnf install -y caddy; then
+    dnf install -y 'dnf-command(copr)'
+    dnf copr enable -y @caddy/caddy
+    dnf install -y caddy
+  fi
+fi
+CADDY_BIN="$(command -v caddy)"
+if [[ "$CADDY_BIN" != "/usr/bin/caddy" ]]; then
+  ln -sf "$CADDY_BIN" /usr/bin/caddy
+fi
+
 install -Dm 0644 deploy/systemd/cipherdeck-server.service /etc/systemd/system/cipherdeck-server.service
 install -Dm 0644 deploy/systemd/cipherdeck-caddy.service /etc/systemd/system/cipherdeck-caddy.service
 systemctl daemon-reload

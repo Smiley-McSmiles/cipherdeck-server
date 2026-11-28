@@ -23,6 +23,10 @@ install -m 0755 "$BIN_PATH" /usr/local/bin/cipherdeck-server
 install -m 0644 deploy/man/cipherdeck-server.1 /usr/local/share/man/man1/cipherdeck-server.1
 
 if [ "$OS" = "FreeBSD" ]; then
+  if ! command -v caddy >/dev/null 2>&1; then
+    echo "Installing Caddy..."
+    pkg install -y caddy
+  fi
   if ! pw groupshow cipherdeck >/dev/null 2>&1; then
     pw groupadd cipherdeck
   fi
@@ -61,6 +65,10 @@ EOF
   service cipherdeck_server start
   echo "FreeBSD rc.d service installed and started."
 elif [ "$OS" = "OpenBSD" ]; then
+  if ! command -v caddy >/dev/null 2>&1; then
+    echo "Installing Caddy..."
+    pkg_add caddy
+  fi
   if ! id _cipherdeck >/dev/null 2>&1; then
     useradd -g =uid -d /var/cipherdeck -s /sbin/nologin -L daemon _cipherdeck
   fi

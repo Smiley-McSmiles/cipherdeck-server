@@ -31,6 +31,11 @@ if [ ! -f /etc/cipherdeck/cipherdeck-server.toml ]; then
   echo "Created /etc/cipherdeck/cipherdeck-server.toml — add a user with: cipherdeck-server add-user <username>"
 fi
 
+if ! command -v caddy >/dev/null 2>&1; then
+  echo "Installing Caddy..."
+  xbps-install -Sy caddy
+fi
+
 mkdir -p /etc/sv /var/service
 cp -r deploy/runit/cipherdeck-server /etc/sv/cipherdeck-server
 chmod +x /etc/sv/cipherdeck-server/run /etc/sv/cipherdeck-server/log/run

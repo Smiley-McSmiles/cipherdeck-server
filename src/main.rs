@@ -11,8 +11,9 @@ use cipherdeck_server::auth::{
     generate_token, hash_token, load_or_create_session_key, TokenVerifier,
 };
 use cipherdeck_server::config::{
-    resolve_writable_caddy_env_path, resolve_writable_config_path, upsert_caddy_domain,
-    upsert_user_in_toml, validate_caddy_domain, validate_username, Config, ConfigError,
+    resolve_writable_caddy_env_path, resolve_writable_config_path, split_domain_host_port,
+    upsert_apache_vhost, upsert_caddy_domain, upsert_nginx_vhost, upsert_user_in_toml,
+    validate_caddy_domain, validate_username, Config, ConfigError,
 };
 use cipherdeck_server::rate_limit::RateLimiter;
 use cipherdeck_server::storage::VaultStorage;
@@ -342,15 +343,12 @@ fn set_domain_cli(domain: &str, caddy_env: Option<PathBuf>) {
     match upsert_caddy_domain(&env_path, domain) {
         Ok(()) => {
             println!("Updated CIPHERDECK_DOMAIN={domain} in {}", env_path.display());
-            println!("Apply changes with:");
-            println!("  sudo systemctl restart cipherdeck-caddy");
-            println!("(Or if not yet enabled: sudo systemctl enable --now cipherdeck-caddy)");
         }
         Err(ConfigError::Io { path, source })
             if source.kind() == std::io::ErrorKind::PermissionDenied =>
         {
             eprintln!(
-                "Permission denied writing {}: {source}\nHint: try running with sudo: sudo cipherdeck-server set-domain {domain}",
+                "Permission denied writing {}: {source}\nHint: try running with sudo: sudo cipherdeck-server --domain {domain}",
                 path.display()
             );
             std::process::exit(1);
@@ -360,6 +358,208 @@ fn set_domain_cli(domain: &str, caddy_env: Option<PathBuf>) {
             std::process::exit(1);
         }
     }
+
+    let upstream = Config::load(None)
+        .map(|c| c.server.listen.to_string())
+        .unwrap_or_else(|_| "127.0.0.1:8443".to_string());
+
+    if let Some(updated_proxy) = update_system_reverse_proxy(domain, &upstream) {
+        println!("Updated {updated_proxy} reverse proxy for {domain}.");
+    } else {
+        println!("Apply changes with:");
+        println!("  sudo systemctl restart cipherdeck-caddy");
+        println!("(Or if not yet enabled: sudo systemctl enable --now cipherdeck-caddy)");
+    }
+}
+
+fn is_service_active(names: &[&str]) -> bool {
+    for name in names {
+        if let Ok(status) = std::process::Command::new("systemctl")
+            .args(["is-active", "--quiet", name])
+            .status()
+        {
+            if status.success() {
+                return true;
+            }
+        }
+        if let Ok(status) = std::process::Command::new("rc-service")
+            .args([name, "status"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            if status.success() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn run_cmd_ok(bin: &str, args: &[&str]) -> Result<(), String> {
+    let out = std::process::Command::new(bin)
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to run {bin}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        Err(format!("{stdout}{stderr}").trim().to_string())
+    }
+}
+
+fn rollback_file(path: &std::path::Path, prev: Option<String>) {
+    match prev {
+        Some(old) => {
+            let _ = std::fs::write(path, old);
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn update_system_reverse_proxy(domain: &str, upstream: &str) -> Option<&'static str> {
+    let (host, _) = split_domain_host_port(domain);
+
+    // 1. Check nginx
+    let nginx_candidates = [
+        "/etc/nginx/conf.d/cipherdeck.conf",
+        "/etc/nginx/sites-available/cipherdeck.conf",
+        "/usr/local/etc/nginx/conf.d/cipherdeck.conf",
+    ];
+    let existing_nginx = nginx_candidates
+        .iter()
+        .map(std::path::Path::new)
+        .find(|p| p.exists());
+    let nginx_active = is_service_active(&["nginx"]);
+
+    if existing_nginx.is_some() || nginx_active {
+        let target = existing_nginx.unwrap_or_else(|| {
+            if std::path::Path::new("/etc/nginx/sites-available").is_dir()
+                && std::path::Path::new("/etc/nginx/sites-enabled").is_dir()
+            {
+                std::path::Path::new("/etc/nginx/sites-available/cipherdeck.conf")
+            } else if std::path::Path::new("/usr/local/etc/nginx/conf.d").is_dir() {
+                std::path::Path::new("/usr/local/etc/nginx/conf.d/cipherdeck.conf")
+            } else {
+                std::path::Path::new("/etc/nginx/conf.d/cipherdeck.conf")
+            }
+        });
+
+        let prev = match upsert_nginx_vhost(target, domain, upstream) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("Failed to update nginx config {}: {e}", target.display());
+                std::process::exit(1);
+            }
+        };
+
+        #[cfg(unix)]
+        if target == std::path::Path::new("/etc/nginx/sites-available/cipherdeck.conf") {
+            let enabled = std::path::Path::new("/etc/nginx/sites-enabled/cipherdeck.conf");
+            if !enabled.exists() {
+                let _ = std::os::unix::fs::symlink(target, enabled);
+            }
+        }
+
+        if let Err(err) = run_cmd_ok("nginx", &["-t"]) {
+            rollback_file(target, prev);
+            eprintln!("nginx config test failed (rolled back {}):\n{err}", target.display());
+            std::process::exit(1);
+        }
+
+        if run_cmd_ok("systemctl", &["reload", "nginx"]).is_err() {
+            let _ = run_cmd_ok("nginx", &["-s", "reload"]);
+        }
+        println!("  nginx config: {} (tested & reloaded)", target.display());
+        if prev.is_none() {
+            println!("  For HTTPS via Let's Encrypt: sudo certbot --nginx -d {host}");
+        }
+        return Some("nginx");
+    }
+
+    // 2. Check Apache (httpd / apache2)
+    let apache_candidates = [
+        "/etc/httpd/conf.d/cipherdeck.conf",
+        "/etc/apache2/sites-available/cipherdeck.conf",
+        "/etc/httpd/conf/extra/cipherdeck.conf",
+        "/usr/local/etc/apache24/Includes/cipherdeck.conf",
+    ];
+    let apache_ssl_candidates = [
+        "/etc/httpd/conf.d/cipherdeck-le-ssl.conf",
+        "/etc/apache2/sites-available/cipherdeck-le-ssl.conf",
+    ];
+    let existing_apache = apache_candidates
+        .iter()
+        .map(std::path::Path::new)
+        .find(|p| p.exists());
+    let apache_active = is_service_active(&["httpd", "apache2", "apache24"]);
+
+    if existing_apache.is_some() || apache_active {
+        let target = existing_apache.unwrap_or_else(|| {
+            if std::path::Path::new("/etc/apache2/sites-available").is_dir() {
+                std::path::Path::new("/etc/apache2/sites-available/cipherdeck.conf")
+            } else if std::path::Path::new("/etc/httpd/conf.d").is_dir() {
+                std::path::Path::new("/etc/httpd/conf.d/cipherdeck.conf")
+            } else if std::path::Path::new("/usr/local/etc/apache24/Includes").is_dir() {
+                std::path::Path::new("/usr/local/etc/apache24/Includes/cipherdeck.conf")
+            } else {
+                std::path::Path::new("/etc/httpd/conf/extra/cipherdeck.conf")
+            }
+        });
+
+        let prev = match upsert_apache_vhost(target, domain, upstream) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("Failed to update Apache config {}: {e}", target.display());
+                std::process::exit(1);
+            }
+        };
+
+        let mut ssl_backups = Vec::new();
+        for ssl_p in apache_ssl_candidates.iter().map(std::path::Path::new) {
+            if ssl_p.exists() {
+                if let Ok(old_ssl) = upsert_apache_vhost(ssl_p, domain, upstream) {
+                    ssl_backups.push((ssl_p, old_ssl));
+                }
+            }
+        }
+
+        if target == std::path::Path::new("/etc/apache2/sites-available/cipherdeck.conf") {
+            let _ = run_cmd_ok("a2ensite", &["cipherdeck.conf"]);
+        }
+
+        let test_res = if std::path::Path::new("/etc/apache2/sites-available").is_dir() {
+            run_cmd_ok("apache2ctl", &["configtest"])
+        } else {
+            run_cmd_ok("httpd", &["-t"]).or_else(|_| run_cmd_ok("apachectl", &["configtest"]))
+        };
+
+        if let Err(err) = test_res {
+            rollback_file(target, prev);
+            for (ssl_p, old_ssl) in ssl_backups {
+                rollback_file(ssl_p, old_ssl);
+            }
+            eprintln!("Apache config test failed (rolled back {}):\n{err}", target.display());
+            std::process::exit(1);
+        }
+
+        for svc in ["httpd", "apache2", "apache24"] {
+            if run_cmd_ok("systemctl", &["reload", svc]).is_ok() {
+                break;
+            }
+        }
+        println!("  Apache config: {} (tested & reloaded)", target.display());
+        if prev.is_none() {
+            println!("  For HTTPS via Let's Encrypt: sudo certbot --apache -d {host}");
+        }
+        return Some("Apache");
+    }
+
+    None
 }
 
 fn hash_secret_cli(secret: Option<String>, label: &str) {

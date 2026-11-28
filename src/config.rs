@@ -460,19 +460,91 @@ pub fn upsert_user_in_toml(
     Ok(updated)
 }
 
-/// Validate a Caddy domain / host:port string (non-empty, no whitespace or control characters).
+/// Validate a domain / host[:port] string (non-empty, no whitespace, control chars, or config delimiters).
 pub fn validate_caddy_domain(domain: &str) -> Result<&str, ConfigError> {
     if domain.is_empty() || domain.len() > 253 {
         return Err(ConfigError::Validation(
             "domain must be between 1 and 253 characters".into(),
         ));
     }
-    if domain.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if domain.chars().any(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, ';' | '{' | '}' | '"' | '\'' | '\\' | '<' | '>' | '#' | '$')
+    }) {
         return Err(ConfigError::Validation(
-            "domain cannot contain whitespace or control characters".into(),
+            "domain contains invalid characters".into(),
         ));
     }
     Ok(domain)
+}
+
+/// Extract host (without optional `:port`) from a validated domain string.
+pub fn split_domain_host_port(domain: &str) -> (&str, Option<u16>) {
+    if let Some((host, port_str)) = domain.rsplit_once(':') {
+        if !host.is_empty() && !host.contains(':') {
+            if let Ok(port) = port_str.parse::<u16>() {
+                if port > 0 {
+                    return (host, Some(port));
+                }
+            }
+        }
+    }
+    (domain, None)
+}
+
+fn atomic_write_text(path: &Path, content: &str, default_mode: u32) -> Result<(), ConfigError> {
+    let existing_mode = if path.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(path)
+                .ok()
+                .map(|m| m.permissions().mode() & 0o777)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    } else {
+        None
+    };
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
+        path: parent.to_path_buf(),
+        source,
+    })?;
+
+    let tmp_path = parent.join(format!(".tmp.{}", uuid::Uuid::new_v4()));
+    let write_res = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(existing_mode.unwrap_or(default_mode));
+        }
+        let mut f = opts.open(&tmp_path)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+
+    if let Err(source) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(ConfigError::Io {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+    Ok(())
 }
 
 /// Resolve the `caddy.env` path for `set-domain` / `--domain`.
@@ -492,23 +564,13 @@ pub fn resolve_writable_caddy_env_path(explicit: Option<PathBuf>) -> PathBuf {
 pub fn upsert_caddy_domain(env_path: &Path, domain: &str) -> Result<(), ConfigError> {
     validate_caddy_domain(domain)?;
 
-    let (existing_raw, existing_mode) = if env_path.exists() {
-        let raw = std::fs::read_to_string(env_path).map_err(|source| ConfigError::Io {
+    let existing_raw = if env_path.exists() {
+        std::fs::read_to_string(env_path).map_err(|source| ConfigError::Io {
             path: env_path.to_path_buf(),
             source,
-        })?;
-        #[cfg(unix)]
-        let mode = {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(env_path)
-                .ok()
-                .map(|m| m.permissions().mode() & 0o777)
-        };
-        #[cfg(not(unix))]
-        let mode: Option<u32> = None;
-        (raw, mode)
+        })?
     } else {
-        (String::new(), None)
+        String::new()
     };
 
     let mut out_lines: Vec<String> = Vec::new();
@@ -530,42 +592,135 @@ pub fn upsert_caddy_domain(env_path: &Path, domain: &str) -> Result<(), ConfigEr
     let mut rendered = out_lines.join("\n");
     rendered.push('\n');
 
-    let parent = env_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
-        path: parent.to_path_buf(),
-        source,
-    })?;
+    atomic_write_text(env_path, &rendered, 0o640)
+}
 
-    let tmp_path = parent.join(format!(".tmp.caddy.env.{}", uuid::Uuid::new_v4()));
-    let write_res = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(existing_mode.unwrap_or(0o640));
-        }
-        let mut f = opts.open(&tmp_path)?;
-        f.write_all(rendered.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp_path, env_path)?;
-        Ok(())
-    })();
+/// Update `server_name` in an existing nginx `cipherdeck.conf` (preserving Certbot SSL blocks),
+/// or write a fresh isolated `cipherdeck.conf` if it does not exist yet.
+/// Returns `Ok(Some(previous_content))` if the file existed, or `Ok(None)` if newly created.
+pub fn upsert_nginx_vhost(
+    conf_path: &Path,
+    domain: &str,
+    upstream: &str,
+) -> Result<Option<String>, ConfigError> {
+    validate_caddy_domain(domain)?;
+    let (host, port) = split_domain_host_port(domain);
 
-    if let Err(source) = write_res {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(ConfigError::Io {
-            path: env_path.to_path_buf(),
+    if conf_path.exists() {
+        let prev = std::fs::read_to_string(conf_path).map_err(|source| ConfigError::Io {
+            path: conf_path.to_path_buf(),
             source,
-        });
+        })?;
+        let mut out = Vec::new();
+        let mut updated_any = false;
+        for line in prev.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("server_name ") && trimmed.ends_with(';') {
+                let indent_len = line.len() - trimmed.len();
+                let indent = &line[..indent_len];
+                out.push(format!("{indent}server_name {host};"));
+                updated_any = true;
+            } else {
+                out.push(line.to_string());
+            }
+        }
+        let rendered = if updated_any {
+            let mut s = out.join("\n");
+            s.push('\n');
+            s
+        } else {
+            render_nginx_vhost(host, port.unwrap_or(80), upstream)
+        };
+        atomic_write_text(conf_path, &rendered, 0o644)?;
+        Ok(Some(prev))
+    } else {
+        let rendered = render_nginx_vhost(host, port.unwrap_or(80), upstream);
+        atomic_write_text(conf_path, &rendered, 0o644)?;
+        Ok(None)
     }
+}
 
-    Ok(())
+fn render_nginx_vhost(host: &str, listen_port: u16, upstream: &str) -> String {
+    format!(
+        "# Managed by cipherdeck-server\n\
+server {{\n\
+    listen {listen_port};\n\
+    listen [::]:{listen_port};\n\
+    server_name {host};\n\
+\n\
+    client_max_body_size 65M;\n\
+\n\
+    location / {{\n\
+        proxy_pass http://{upstream};\n\
+        proxy_http_version 1.1;\n\
+        proxy_set_header Host $host;\n\
+        proxy_set_header X-Real-IP $remote_addr;\n\
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n\
+        proxy_set_header X-Forwarded-Proto $scheme;\n\
+    }}\n\
+}}\n"
+    )
+}
+
+/// Update `ServerName` in an existing Apache `cipherdeck.conf` (preserving Certbot SSL blocks),
+/// or write a fresh isolated `cipherdeck.conf` if it does not exist yet.
+/// Returns `Ok(Some(previous_content))` if the file existed, or `Ok(None)` if newly created.
+pub fn upsert_apache_vhost(
+    conf_path: &Path,
+    domain: &str,
+    upstream: &str,
+) -> Result<Option<String>, ConfigError> {
+    validate_caddy_domain(domain)?;
+    let (host, port) = split_domain_host_port(domain);
+
+    if conf_path.exists() {
+        let prev = std::fs::read_to_string(conf_path).map_err(|source| ConfigError::Io {
+            path: conf_path.to_path_buf(),
+            source,
+        })?;
+        let mut out = Vec::new();
+        let mut updated_any = false;
+        for line in prev.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("ServerName ") {
+                let indent_len = line.len() - trimmed.len();
+                let indent = &line[..indent_len];
+                out.push(format!("{indent}ServerName {host}"));
+                updated_any = true;
+            } else {
+                out.push(line.to_string());
+            }
+        }
+        let rendered = if updated_any {
+            let mut s = out.join("\n");
+            s.push('\n');
+            s
+        } else {
+            render_apache_vhost(host, port.unwrap_or(80), upstream)
+        };
+        atomic_write_text(conf_path, &rendered, 0o644)?;
+        Ok(Some(prev))
+    } else {
+        let rendered = render_apache_vhost(host, port.unwrap_or(80), upstream);
+        atomic_write_text(conf_path, &rendered, 0o644)?;
+        Ok(None)
+    }
+}
+
+fn render_apache_vhost(host: &str, listen_port: u16, upstream: &str) -> String {
+    format!(
+        "# Managed by cipherdeck-server\n\
+<VirtualHost *:{listen_port}>\n\
+    ServerName {host}\n\
+\n\
+    ProxyPreserveHost On\n\
+    RequestHeader set X-Forwarded-Proto expr=%{{REQUEST_SCHEME}}\n\
+    LimitRequestBody 68157440\n\
+\n\
+    ProxyPass / http://{upstream}/\n\
+    ProxyPassReverse / http://{upstream}/\n\
+</VirtualHost>\n"
+    )
 }
 
 #[cfg(test)]
@@ -626,7 +781,42 @@ mod tests {
         assert!(after2.contains("CIPHERDECK_DOMAIN=example.com:8449"));
 
         assert!(upsert_caddy_domain(&env_path, "bad domain").is_err());
+        assert!(upsert_caddy_domain(&env_path, "bad;domain").is_err());
         assert!(upsert_caddy_domain(&env_path, "").is_err());
+    }
+
+    #[test]
+    fn upsert_nginx_and_apache_preserve_ssl_and_avoid_duplication() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let nginx_conf = dir.path().join("cipherdeck.conf");
+        std::fs::write(
+            &nginx_conf,
+            "server {\n    listen 443 ssl;\n    server_name old.example.com;\n    ssl_certificate /etc/letsencrypt/live/old/fullchain.pem;\n}\n",
+        )
+        .unwrap();
+
+        let prev = upsert_nginx_vhost(&nginx_conf, "vault.sonder.guru", "127.0.0.1:8443")
+            .unwrap()
+            .unwrap();
+        assert!(prev.contains("old.example.com"));
+        let updated = std::fs::read_to_string(&nginx_conf).unwrap();
+        assert!(updated.contains("server_name vault.sonder.guru;"));
+        assert!(updated.contains("ssl_certificate /etc/letsencrypt/live/old/fullchain.pem;"));
+        assert_eq!(updated.matches("server {").count(), 1);
+
+        let apache_conf = dir.path().join("apache-cipherdeck.conf");
+        assert!(upsert_apache_vhost(&apache_conf, "vault.sonder.guru", "127.0.0.1:8443")
+            .unwrap()
+            .is_none());
+        let a1 = std::fs::read_to_string(&apache_conf).unwrap();
+        assert!(a1.contains("ServerName vault.sonder.guru"));
+        assert!(a1.contains("<VirtualHost *:80>"));
+
+        upsert_apache_vhost(&apache_conf, "new.sonder.guru", "127.0.0.1:8443").unwrap();
+        let a2 = std::fs::read_to_string(&apache_conf).unwrap();
+        assert!(a2.contains("ServerName new.sonder.guru"));
+        assert!(!a2.contains("vault.sonder.guru"));
+        assert_eq!(a2.matches("<VirtualHost").count(), 1);
     }
 }
 

@@ -67,7 +67,7 @@ Run `cipherdeck-server --help` (or `man cipherdeck-server` after installing with
 | `cipherdeck-server serve [--config <PATH>]` | Start the HTTP sync server (default) |
 | `cipherdeck-server add-user <USERNAME> [--password <PW>] [--config <PATH>]` | Add or update a `[[auth.users]]` entry directly in `cipherdeck-server.toml` |
 | `cipherdeck-server hash-password [PW] [--username <USER>] [--config <PATH>]` | Hash a sync password with Argon2id (writes to TOML if `--username` is given) |
-| `cipherdeck-server set-domain <DOMAIN>` (or `--domain <DOMAIN>`) | Set `CIPHERDECK_DOMAIN` in `/etc/cipherdeck/caddy.env` for Caddy |
+| `cipherdeck-server set-domain <DOMAIN>` (or `--domain <DOMAIN>`) | Set `CIPHERDECK_DOMAIN` in `caddy.env` and update active `nginx` / `Apache` `cipherdeck.conf` (tested & reloaded safely) |
 | `cipherdeck-server gen-token` | Generate a random static bearer token + its Argon2id PHC hash |
 | `cipherdeck-server hash-token [TOKEN]` | Hash an existing bearer token with Argon2id |
 | `cipherdeck-server check-config [--config <PATH>]` | Validate the TOML config + environment overrides and exit |
@@ -162,34 +162,33 @@ CIPHERDECK_DOMAIN=vault.example.com caddy run --config deploy/caddy/Caddyfile
 CIPHERDECK_DOMAIN=localhost caddy run --config deploy/caddy/Caddyfile
 ```
 
-### Domain, Reverse Proxy (Caddy) & Custom Port Setup
+### Domain, Reverse Proxy (nginx / Apache / Caddy) & Custom Port Setup
 
-Keep `cipherdeck-server` bound to `127.0.0.1:8443` (plain HTTP, with `trust_proxy = true` in `cipherdeck-server.toml`) and let Caddy terminate TLS in front of it.
+Keep `cipherdeck-server` bound to `127.0.0.1:8443` (plain HTTP, with `trust_proxy = true` in `cipherdeck-server.toml`) and let a reverse proxy terminate TLS in front of it.
+
+All `setup-*.sh` scripts automatically run [`deploy/examples/setup-reverse-proxy.sh`](deploy/examples/setup-reverse-proxy.sh), which detects whether **nginx**, **Apache** (`httpd` / `apache2`), or **nothing** (installs/uses **Caddy**) owns ports `80`/`443`:
+- **If `nginx` or `Apache` is active:** it skips `cipherdeck-caddy` (preventing port `80`/`443` conflicts) and writes an isolated `cipherdeck.conf` (never touching existing sites), validates (`nginx -t` / `httpd -t` / `apache2ctl configtest`) with automatic rollback on error, configures SELinux (`httpd_can_network_connect=1`) on Fedora/RHEL for Apache, and optionally runs `certbot`.
+- **Running `sudo cipherdeck-server --domain <DOMAIN>`** (or `set-domain <DOMAIN>`) updates `/etc/cipherdeck/caddy.env` **and** updates any active `nginx` / `Apache` `cipherdeck.conf` in-place (preserving Certbot SSL directives without duplicating blocks), validates, and reloads.
 
 #### Option A: Subdomain on Standard HTTPS (`443`)
 
-Use this when port `443` is available on your server (recommended):
-
 1. **Create a DNS record** pointing your subdomain (e.g. `vault.example.com`) to your server's public IP (`A` / `AAAA`, or `CNAME` to your apex domain).
-2. **Open ports `80` and `443`** in your firewall (port `80` is used for Let's Encrypt/ZeroSSL HTTP-01 challenges and HTTP→HTTPS redirects):
+2. **Open ports `80` and `443`** in your firewall:
    ```bash
    # firewalld (Fedora / RHEL / AlmaLinux)
    sudo firewall-cmd --permanent --add-service=http --add-service=https && sudo firewall-cmd --reload
    # or ufw (Ubuntu / Debian)
    sudo ufw allow 80/tcp && sudo ufw allow 443/tcp
    ```
-3. **Configure Caddy** using the CLI (or by editing `/etc/cipherdeck/caddy.env` directly):
+3. **Configure your reverse proxy** (`nginx`, `Apache`, or `Caddy` — detected automatically):
    ```bash
-   sudo cipherdeck-server set-domain vault.example.com
-   # (or: sudo cipherdeck-server --domain vault.example.com)
+   sudo cipherdeck-server --domain vault.example.com
+   # or run the full proxy + certbot helper:
+   sudo ./deploy/examples/setup-reverse-proxy.sh vault.example.com
    ```
-   *(This sets `CIPHERDECK_DOMAIN=vault.example.com` in `/etc/cipherdeck/caddy.env`. You can also edit `/etc/cipherdeck/Caddyfile` directly if you need custom Caddy directives.)*
-4. **Enable & start the persistent Caddy service**:
-   ```bash
-   sudo systemctl enable --now cipherdeck-caddy
-   ```
-   *(For one-off foreground testing without systemd: `CIPHERDECK_DOMAIN=vault.example.com caddy run --config deploy/caddy/Caddyfile`.)*
-5. **Connect from CipherDeck**: enter `https://vault.example.com` as the Server URL in the GTK or Android app.
+   - If using **Caddy** (no `nginx`/`Apache` on `80`/`443`): `sudo systemctl enable --now cipherdeck-caddy`.
+   - If using **nginx** or **Apache**: `sudo certbot --nginx -d vault.example.com` (or `--apache`) if `setup-reverse-proxy.sh` didn't already run it.
+4. **Connect from CipherDeck**: enter `https://vault.example.com` as the Server URL in the GTK or Android app.
 
 #### Option B: Existing Domain on a Custom HTTPS Port (e.g. `example.com:9443`)
 

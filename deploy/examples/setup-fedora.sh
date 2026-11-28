@@ -43,28 +43,14 @@ if [[ ! -f /etc/cipherdeck/caddy.env ]]; then
   echo "Created /etc/cipherdeck/caddy.env — edit CIPHERDECK_DOMAIN for your domain/port."
 fi
 
-if ! command -v caddy >/dev/null 2>&1; then
-  echo "Installing Caddy..."
-  if ! dnf install -y caddy; then
-    dnf install -y 'dnf-command(copr)'
-    dnf copr enable -y @caddy/caddy
-    dnf install -y caddy
-  fi
-fi
-CADDY_BIN="$(command -v caddy)"
-if [[ "$CADDY_BIN" != "/usr/bin/caddy" ]]; then
-  ln -sf "$CADDY_BIN" /usr/bin/caddy
-fi
-
 install -Dm 0644 deploy/systemd/cipherdeck-server.service /etc/systemd/system/cipherdeck-server.service
-install -Dm 0644 deploy/systemd/cipherdeck-caddy.service /etc/systemd/system/cipherdeck-caddy.service
 systemctl daemon-reload
 systemctl enable --now cipherdeck-server
 
-# Optional: if exposing Caddy on 80/443 (keep 8443 bound to 127.0.0.1 behind Caddy):
+"$SCRIPT_DIR/setup-reverse-proxy.sh" "$@"
+
+# Optional: if exposing HTTP/HTTPS on 80/443 (keep 8443 bound to 127.0.0.1 behind proxy):
 # firewall-cmd --permanent --add-service=http --add-service=https
 # firewall-cmd --reload
 
 echo "Cipherdeck-Server installed and enabled under user 'cipherdeck'."
-echo "To enable persistent Caddy HTTPS reverse proxy: edit /etc/cipherdeck/caddy.env and run:"
-echo "  sudo systemctl enable --now cipherdeck-caddy"

@@ -268,9 +268,20 @@ async fn upload_vault(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let condition = parse_put_condition(&headers)?;
+    let allow_downgrade = headers
+        .get("x-allow-downgrade")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.eq_ignore_ascii_case("true") || s == "1")
+        .unwrap_or(false);
     let (meta, outcome) = state
         .storage
-        .put_vault(&user.username, &vault_id, body.to_vec(), condition)
+        .put_vault_with_options(
+            &user.username,
+            &vault_id,
+            body.to_vec(),
+            condition,
+            allow_downgrade,
+        )
         .await?;
 
     let status = match outcome {
@@ -301,6 +312,9 @@ fn apply_meta_headers(headers: &mut HeaderMap, meta: &VaultMeta) {
     }
     if let Ok(sha) = HeaderValue::from_str(&meta.sha256) {
         headers.insert("x-vault-sha256", sha);
+    }
+    if let Ok(ver) = HeaderValue::from_str(&meta.format_version.to_string()) {
+        headers.insert("x-vault-format-version", ver);
     }
 }
 

@@ -552,3 +552,86 @@ async fn login_and_per_user_namespace_isolation() {
     let legacy_list = body_json(res).await;
     assert_eq!(legacy_list["vaults"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn v2_pq_magic_and_downgrade_guard() {
+    let tmp = TempDir::new().unwrap();
+    let (app, token) = setup_app(tmp.path(), 1024 * 1024, 3, None).await;
+
+    let make_v2 = |fill: u8, payload_len: usize| {
+        let mut buf = Vec::with_capacity(128 + payload_len);
+        buf.extend_from_slice(b"CDECK\x00\x02\x00");
+        buf.resize(128 + payload_len, fill);
+        buf
+    };
+
+    // Short v2 payload (< 128 bytes) rejected
+    let short_v2 = b"CDECK\x00\x02\x00".repeat(12); // 96 bytes < 128
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/vaults/pqtest")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(short_v2))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Valid v2 upload succeeds with x-vault-format-version: 2
+    let v2_blob = make_v2(0x22, 64);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/vaults/pqtest")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(v2_blob))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    assert_eq!(res.headers().get("x-vault-format-version").unwrap(), "2");
+
+    // Overwriting v2 with v1 is blocked by downgrade guard
+    let v1_blob = make_cdeck_blob(0x11, 64);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/vaults/pqtest")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::from(v1_blob.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let body = body_json(res).await;
+    assert!(body["message"]
+        .as_str()
+        .unwrap()
+        .contains("version_downgrade_blocked"));
+
+    // Explicit X-Allow-Downgrade: true overrides the guard
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/vaults/pqtest")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("x-allow-downgrade", "true")
+                .body(Body::from(v1_blob))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get("x-vault-format-version").unwrap(), "1");
+}

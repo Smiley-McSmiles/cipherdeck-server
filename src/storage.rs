@@ -13,8 +13,14 @@ use uuid::Uuid;
 use crate::error::ApiError;
 
 pub const CDECK_MAGIC: &[u8; 8] = b"CDECK\x00\x01\x00";
+pub const CDECK_V2_MAGIC: &[u8; 8] = b"CDECK\x00\x02\x00";
 pub const LEGACY_WSAFE_MAGIC: &[u8; 8] = b"WSAFE\x00\x01\x00";
 pub const CDECK_HEADER_LEN: usize = 96;
+pub const CDECK_V2_HEADER_LEN: usize = 128;
+
+fn default_format_version() -> u32 {
+    1
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VaultMeta {
@@ -23,6 +29,8 @@ pub struct VaultMeta {
     pub sha256: String,
     pub revision: u64,
     pub updated_at: DateTime<Utc>,
+    #[serde(default = "default_format_version")]
+    pub format_version: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,7 +158,7 @@ impl VaultStorage {
         Ok(normalized.to_string())
     }
 
-    fn validate_payload(&self, bytes: &[u8]) -> Result<(), ApiError> {
+    fn validate_payload(&self, bytes: &[u8]) -> Result<u32, ApiError> {
         if bytes.len() > self.max_vault_size_bytes {
             return Err(ApiError::PayloadTooLarge(format!(
                 "vault size {} bytes exceeds maximum {} bytes",
@@ -159,21 +167,39 @@ impl VaultStorage {
             )));
         }
         if self.validate_cdeck_magic {
-            if bytes.len() < CDECK_HEADER_LEN {
+            if bytes.len() < 8 {
                 return Err(ApiError::BadRequest(format!(
                     "invalid .cdeck vault: payload shorter than {CDECK_HEADER_LEN}-byte header"
                 )));
             }
             let magic = &bytes[0..8];
-            if magic != CDECK_MAGIC && magic != LEGACY_WSAFE_MAGIC {
-                return Err(ApiError::BadRequest(
-                    "invalid .cdeck vault: unrecognized magic header".into(),
-                ));
+            if magic == CDECK_V2_MAGIC {
+                if bytes.len() < CDECK_V2_HEADER_LEN {
+                    return Err(ApiError::BadRequest(format!(
+                        "invalid .cdeck v2 vault: payload shorter than {CDECK_V2_HEADER_LEN}-byte header"
+                    )));
+                }
+                return Ok(2);
             }
+            if magic == CDECK_MAGIC || magic == LEGACY_WSAFE_MAGIC {
+                if bytes.len() < CDECK_HEADER_LEN {
+                    return Err(ApiError::BadRequest(format!(
+                        "invalid .cdeck vault: payload shorter than {CDECK_HEADER_LEN}-byte header"
+                    )));
+                }
+                return Ok(1);
+            }
+            return Err(ApiError::BadRequest(
+                "invalid .cdeck vault: unrecognized magic header".into(),
+            ));
         } else if bytes.is_empty() {
             return Err(ApiError::BadRequest("vault payload cannot be empty".into()));
         }
-        Ok(())
+        if bytes.starts_with(CDECK_V2_MAGIC) {
+            Ok(2)
+        } else {
+            Ok(1)
+        }
     }
 
     async fn read_or_recover_meta(
@@ -208,12 +234,14 @@ impl VaultStorage {
             .map(DateTime::<Utc>::from)
             .unwrap_or_else(|_| Utc::now());
 
+        let format_version = if data.starts_with(CDECK_V2_MAGIC) { 2 } else { 1 };
         let meta = VaultMeta {
             vault_id: vault_id.to_string(),
             size_bytes: data.len() as u64,
             sha256: sha256_hex(&data),
             revision: 1,
             updated_at,
+            format_version,
         };
         let _ = write_json_atomic(&mpath, &meta).await;
         Ok(Some(meta))
@@ -290,9 +318,21 @@ impl VaultStorage {
         bytes: Vec<u8>,
         condition: PutCondition,
     ) -> Result<(VaultMeta, PutOutcome), ApiError> {
+        self.put_vault_with_options(raw_ns, raw_id, bytes, condition, false)
+            .await
+    }
+
+    pub async fn put_vault_with_options(
+        &self,
+        raw_ns: &str,
+        raw_id: &str,
+        bytes: Vec<u8>,
+        condition: PutCondition,
+        allow_downgrade: bool,
+    ) -> Result<(VaultMeta, PutOutcome), ApiError> {
         let ns = Self::validate_namespace(raw_ns)?;
         let vault_id = Self::validate_vault_id(raw_id)?;
-        self.validate_payload(&bytes)?;
+        let new_format_version = self.validate_payload(&bytes)?;
 
         let lock = self.vault_lock(ns, &vault_id).await;
         let _guard = lock.lock().await;
@@ -338,6 +378,15 @@ impl VaultStorage {
             if meta.sha256 == new_sha256 {
                 return Ok((meta.clone(), PutOutcome::Unchanged));
             }
+            if meta.format_version > new_format_version && !allow_downgrade {
+                return Err(ApiError::Conflict {
+                    message: format!(
+                        "version_downgrade_blocked: cannot overwrite format_version {} with {}",
+                        meta.format_version, new_format_version
+                    ),
+                    server_meta: Some(meta.clone()),
+                });
+            }
             if self.backups_keep > 0 {
                 self.create_backup(ns, &vault_id, meta.revision).await?;
             }
@@ -350,6 +399,7 @@ impl VaultStorage {
             sha256: new_sha256,
             revision: new_revision,
             updated_at: Utc::now(),
+            format_version: new_format_version,
         };
 
         let vpath = self.vault_path(ns, &vault_id);

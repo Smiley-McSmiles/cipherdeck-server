@@ -11,6 +11,11 @@
 {$CIPHERDECK_DOMAIN:localhost} {
 	encode zstd gzip
 
+	# Enforce TLS 1.3 (Caddy 2.9+ / Go 1.24+ negotiates X25519MLKEM768 hybrid PQ key exchange)
+	tls {
+		protocols tls1.3
+	}
+
 	# Security headers
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
